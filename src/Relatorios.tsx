@@ -19,6 +19,14 @@ import {
   type PresetPeriodo,
 } from './lib/bi';
 import { baixarBlob, gerarPdfRelatorio, gerarXlsxPowerBI } from './lib/exportacao';
+import {
+  ROTULOS_FORMATO,
+  resolverPeriodoExportacao,
+  sufixoArquivoPeriodo,
+  type EscolhaPeriodoExportacao,
+  type FormatoExportacao,
+  type OpcaoPeriodoExportacao,
+} from './lib/exportacaoPeriodo';
 import { ValorAnimado, ValorBRL, ValorPercentual } from './lib/valorAnimado';
 import { Carrossel } from './lib/Carrossel';
 import {
@@ -78,6 +86,8 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
   } | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [exportando, setExportando] = useState('');
+  const [folhaExportacao, setFolhaExportacao] = useState<{ formato: FormatoExportacao; escolha: EscolhaPeriodoExportacao } | null>(null);
+  const gatilhoExportacaoRef = useRef<HTMLElement | null>(null);
   const [erroCarga, setErroCarga] = useState(false);
   const cargaRef = useRef(0);
 
@@ -90,6 +100,37 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
     return periodoPreset(preset, referencia);
   }, [fimCustom, inicioCustom, preset, referencia]);
 
+  const buscarDados = useCallback(async (periodoAlvo: PeriodoBI) => {
+    const anoInicio = partesData(periodoAlvo.inicio).ano;
+    const anoFim = partesData(periodoAlvo.fim).ano;
+    const anos = Array.from({ length: anoFim - anoInicio + 1 }, (_, i) => anoInicio + i);
+    const [dados, metasPorAno, vendasAnteriores] = await Promise.all([
+      exportarLancamentos({
+        inicio: periodoAlvo.inicio,
+        fim: periodoAlvo.fim,
+        ...(forma ? { forma } : {}),
+        ...(categoria ? { categoria } : {}),
+        ...(autor ? { autor } : {}),
+      }),
+      Promise.all(anos.map((ano) => listarMetas(ano))),
+      // Com filtro de forma/categoria/autor, o valor manual não tem como
+      // pertencer ao recorte; ele fica fora para não distorcer a leitura.
+      forma || categoria || autor
+        ? Promise.resolve([] as VendaAnterior[])
+        : listarVendasAnterioresPeriodo(periodoAlvo.inicio, periodoAlvo.fim),
+    ]);
+    const textoFiltros = [
+      `Período: ${periodoAlvo.titulo}`,
+      forma ? `Forma: ${rotuloForma(forma)}` : 'Todas as formas de pagamento',
+      categoria ? `Categoria: ${nomeCategoria(categoria)}` : 'Todas as categorias',
+      autor ? `Autor: ${nomePessoa(autor)}` : 'Todos os autores',
+      forma || categoria || autor
+        ? 'Valores anteriores fora deste recorte filtrado'
+        : 'Valores anteriores separados quando configurados',
+    ].join(' · ');
+    return { linhas: dados, metas: metasPorAno.flat(), vendasAnteriores, filtrosTexto: textoFiltros };
+  }, [autor, categoria, forma, nomeCategoria, nomePessoa]);
+
   const carregar = useCallback(async () => {
     const carga = ++cargaRef.current;
     const dias = (Date.parse(`${periodo.fim}T00:00:00Z`) - Date.parse(`${periodo.inicio}T00:00:00Z`)) / 86_400_000;
@@ -100,41 +141,12 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
     }
     setCarregando(true);
     try {
-      const anoInicio = partesData(periodo.inicio).ano;
-      const anoFim = partesData(periodo.fim).ano;
-      const anos = Array.from({ length: anoFim - anoInicio + 1 }, (_, i) => anoInicio + i);
-      const [dados, metasPorAno, vendasAnteriores] = await Promise.all([
-        exportarLancamentos({
-          inicio: periodo.inicio,
-          fim: periodo.fim,
-          ...(forma ? { forma } : {}),
-          ...(categoria ? { categoria } : {}),
-          ...(autor ? { autor } : {}),
-        }),
-        Promise.all(anos.map((ano) => listarMetas(ano))),
-        // Com filtro de forma/categoria/autor, o valor manual não tem como
-        // pertencer ao recorte; ele fica fora para não distorcer a leitura.
-        forma || categoria || autor
-          ? Promise.resolve([] as VendaAnterior[])
-          : listarVendasAnterioresPeriodo(periodo.inicio, periodo.fim),
-      ]);
+      const dados = await buscarDados(periodo);
       if (carga !== cargaRef.current) return;
       setErroCarga(false);
-      const textoFiltros = [
-        `Período: ${periodo.titulo}`,
-        forma ? `Forma: ${rotuloForma(forma)}` : 'Todas as formas de pagamento',
-        categoria ? `Categoria: ${nomeCategoria(categoria)}` : 'Todas as categorias',
-        autor ? `Autor: ${nomePessoa(autor)}` : 'Todos os autores',
-        forma || categoria || autor
-          ? 'Valores anteriores fora deste recorte filtrado'
-          : 'Valores anteriores separados quando configurados',
-      ].join(' · ');
       setExibido({
-        linhas: dados,
-        metas: metasPorAno.flat(),
-        vendasAnteriores,
+        ...dados,
         periodo,
-        filtrosTexto: textoFiltros,
         chave: `${periodo.inicio}|${periodo.fim}|${forma}|${categoria}|${autor}`,
       });
     } catch {
@@ -142,7 +154,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
     } finally {
       if (carga === cargaRef.current) setCarregando(false);
     }
-  }, [autor, categoria, forma, periodo, nomeCategoria, nomePessoa, avisar]);
+  }, [autor, buscarDados, categoria, forma, periodo, avisar]);
 
   useEffect(() => { void carregar(); }, [carregar]);
 
@@ -153,55 +165,83 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
     [linhas, periodoExibido, exibido, nomeCategoria, nomePessoa],
   );
   const filtrosTexto = exibido?.filtrosTexto ?? `Período: ${periodo.titulo}`;
-  const nomeArquivo = `ion-eletric-relatorio-${periodoExibido.inicio}-a-${periodoExibido.fim}`;
 
-  async function baixarPdf() {
-    setExportando('pdf');
+  function abrirExportacao(formato: FormatoExportacao, gatilho: HTMLElement) {
+    gatilhoExportacaoRef.current = gatilho;
+    setFolhaExportacao({
+      formato,
+      escolha: {
+        opcao: preset,
+        referencia,
+        meses: 3,
+        inicioCustom,
+        fimCustom,
+      },
+    });
+  }
+
+  function fecharExportacao() {
+    if (exportando) return;
+    setFolhaExportacao(null);
+    requestAnimationFrame(() => gatilhoExportacaoRef.current?.focus());
+  }
+
+  async function confirmarExportacao() {
+    if (!folhaExportacao || exportando) return;
+    const resolvido = resolverPeriodoExportacao(folhaExportacao.escolha, hoje);
+    if (!resolvido.periodo) {
+      avisar(resolvido.erro, true);
+      return;
+    }
+    const periodoExportacao = resolvido.periodo;
+    const formato = folhaExportacao.formato;
+    setExportando(formato);
     try {
-      const blob = gerarPdfRelatorio({ periodoTitulo: periodoExibido.titulo, filtrosTexto, geradoEm: new Date(), resumo });
-      baixarBlob(`${nomeArquivo}.pdf`, blob);
-      avisar('PDF do relatório baixado.');
+      // Busca de novo no período escolhido: a tela pode estar em outro
+      // recorte, e o arquivo precisa respeitar a escolha da folha.
+      const dados = await buscarDados(periodoExportacao);
+      const resumoExportacao = calcularBI(
+        dados.linhas, periodoExportacao, dados.metas, nomeCategoria, nomePessoa, dados.vendasAnteriores,
+      );
+      const baseNome = `ion-eletric-relatorio-${sufixoArquivoPeriodo(periodoExportacao)}`;
+      if (formato === 'pdf') {
+        baixarBlob(`${baseNome}.pdf`, gerarPdfRelatorio({
+          periodoTitulo: periodoExportacao.titulo,
+          filtrosTexto: dados.filtrosTexto,
+          geradoEm: new Date(),
+          resumo: resumoExportacao,
+        }));
+        avisar(`PDF de ${periodoExportacao.titulo} baixado.`);
+      } else if (formato === 'powerbi') {
+        const linhasPower = linhasPowerBI(dados.linhas, nomeCategoria, nomePessoa);
+        baixarBlob(
+          `${baseNome}-power-bi.xlsx`,
+          gerarXlsxPowerBI(linhasPower, resumoExportacao, periodoExportacao.titulo, dados.filtrosTexto),
+        );
+        avisar(`Power BI de ${periodoExportacao.titulo} baixado em Excel (.xlsx).`);
+      } else if (formato === 'csv-powerbi') {
+        const linhasPower = linhasPowerBI(dados.linhas, nomeCategoria, nomePessoa, resumoExportacao.detalheAnteriores);
+        baixarArquivo(`${baseNome}-power-bi.csv`, gerarCsvPowerBI(linhasPower));
+        avisar(`CSV Power BI de ${periodoExportacao.titulo} baixado.`);
+      } else {
+        baixarArquivo(
+          `${baseNome}-detalhado.csv`,
+          gerarCsv(
+            paraCsv(dados.linhas, nomeCategoria, nomePessoa),
+            resumoExportacao.valoresAnteriores > 0
+              ? [{ rotulo: periodoExportacao.titulo, valor: resumoExportacao.valoresAnteriores }]
+              : [],
+          ),
+        );
+        avisar(`CSV detalhado de ${periodoExportacao.titulo} baixado.`);
+      }
+      setFolhaExportacao(null);
+      requestAnimationFrame(() => gatilhoExportacaoRef.current?.focus());
     } catch {
-      avisar('Não foi possível gerar o PDF.', true);
+      avisar('Não foi possível gerar a exportação. Confira a conexão e tente de novo.', true);
     } finally {
       setExportando('');
     }
-  }
-
-  async function exportarPowerBI() {
-    setExportando('powerbi');
-    try {
-      // No XLSX os lançamentos ficam puros; o valor manual vai na aba
-      // ValoresAnteriores e no Resumo, sem virar linha de lançamento.
-      const dados = linhasPowerBI(linhas, nomeCategoria, nomePessoa);
-      baixarBlob(`${nomeArquivo}-power-bi.xlsx`, gerarXlsxPowerBI(dados, resumo, periodoExibido.titulo, filtrosTexto));
-      avisar('Arquivo para Power BI baixado em Excel (.xlsx).');
-    } catch {
-      avisar('Não foi possível gerar o arquivo do Power BI.', true);
-    } finally {
-      setExportando('');
-    }
-  }
-
-  async function baixarCsvPowerBI() {
-    setExportando('csv-powerbi');
-    try {
-      await new Promise((r) => setTimeout(r, 0));
-      const dados = linhasPowerBI(linhas, nomeCategoria, nomePessoa, resumo.detalheAnteriores);
-      baixarArquivo(`${nomeArquivo}-power-bi.csv`, gerarCsvPowerBI(dados));
-      avisar('CSV estruturado para Power BI baixado.');
-    } catch { avisar('Não foi possível gerar o CSV do Power BI.', true); }
-    finally { setExportando(''); }
-  }
-
-  async function baixarCsvDetalhado() {
-    setExportando('csv-detalhado');
-    try {
-      await new Promise((r) => setTimeout(r, 0));
-      baixarArquivo(`${nomeArquivo}-detalhado.csv`, gerarCsv(paraCsv(linhas, nomeCategoria, nomePessoa), resumo.valoresAnteriores > 0 ? [{ rotulo: periodoExibido.titulo, valor: resumo.valoresAnteriores }] : []));
-      avisar('CSV detalhado baixado.');
-    } catch { avisar('Não foi possível gerar o CSV detalhado.', true); }
-    finally { setExportando(''); }
   }
 
   return (
@@ -213,14 +253,14 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           <p className="atualizado">Uma leitura simples do caixa: o que entrou, o que saiu, de onde veio e como está a meta.</p>
         </div>
         <div className="bi-exportacoes" aria-label="Exportar relatório">
-          <button className="botao primario" disabled={carregando || erroCarga || exportando !== ''} onClick={() => void baixarPdf()}>
+          <button className="botao primario" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('pdf', e.currentTarget)}>
             {exportando === 'pdf' ? 'Gerando PDF…' : 'Baixar PDF'}
           </button>
-          <button className="botao secundario" disabled={carregando || erroCarga || exportando !== ''} onClick={() => void exportarPowerBI()}>
+          <button className="botao secundario" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('powerbi', e.currentTarget)}>
             {exportando === 'powerbi' ? 'Gerando arquivo…' : 'Exportar para Power BI'}
           </button>
-          <button className="botao fantasma pequeno" disabled={carregando || erroCarga || exportando !== ''} onClick={() => void baixarCsvPowerBI()}>CSV Power BI</button>
-          <button className="botao fantasma pequeno" disabled={carregando || erroCarga || exportando !== ''} onClick={() => void baixarCsvDetalhado()}>CSV detalhado</button>
+          <button className="botao fantasma pequeno" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('csv-powerbi', e.currentTarget)}>CSV Power BI</button>
+          <button className="botao fantasma pequeno" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('csv-detalhado', e.currentTarget)}>CSV detalhado</button>
         </div>
       </div>
 
@@ -371,7 +411,247 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           </section>
         </div>
       )}
+      {folhaExportacao && (
+        <FolhaExportacao
+          formato={folhaExportacao.formato}
+          escolha={folhaExportacao.escolha}
+          hoje={hoje}
+          filtrosResumo={[
+            forma ? `Forma: ${rotuloForma(forma)}` : 'Todas as formas de pagamento',
+            categoria ? `Categoria: ${nomeCategoria(categoria)}` : 'Todas as categorias',
+            autor ? `Autor: ${nomePessoa(autor)}` : 'Todos os autores',
+          ].join(' · ')}
+          exportando={exportando !== ''}
+          aoMudar={(escolha) => setFolhaExportacao((atual) => atual ? { ...atual, escolha } : atual)}
+          aoFechar={fecharExportacao}
+          aoConfirmar={() => void confirmarExportacao()}
+        />
+      )}
     </section>
+  );
+}
+
+
+const OPCOES_EXPORTACAO: { valor: OpcaoPeriodoExportacao; rotulo: string; detalhe: string }[] = [
+  { valor: 'dia', rotulo: 'Dia', detalhe: 'Um dia só' },
+  { valor: 'semana', rotulo: 'Semana', detalhe: 'Sábado a sexta' },
+  { valor: 'mes', rotulo: 'Mês', detalhe: 'Um mês inteiro' },
+  { valor: 'ano', rotulo: 'Ano', detalhe: 'Um ano inteiro' },
+  { valor: 'ultimos-meses', rotulo: 'Últimos meses', detalhe: 'Quantos você quiser' },
+  { valor: 'personalizado', rotulo: 'Personalizado', detalhe: 'De uma data até outra' },
+];
+
+function FolhaExportacao({
+  formato, escolha, hoje, filtrosResumo, exportando, aoMudar, aoFechar, aoConfirmar,
+}: {
+  formato: FormatoExportacao;
+  escolha: EscolhaPeriodoExportacao;
+  hoje: string;
+  filtrosResumo: string;
+  exportando: boolean;
+  aoMudar: (escolha: EscolhaPeriodoExportacao) => void;
+  aoFechar: () => void;
+  aoConfirmar: () => void;
+}) {
+  const folhaRef = useRef<HTMLElement>(null);
+  const resolvido = resolverPeriodoExportacao(escolha, hoje);
+  const periodo = resolvido.periodo;
+
+  useEffect(() => {
+    folhaRef.current?.querySelector<HTMLElement>('.exportacao-opcao.ativa')?.focus();
+    function aoTeclar(ev: KeyboardEvent) {
+      if (ev.key === 'Escape') { ev.preventDefault(); aoFechar(); return; }
+      if (ev.key !== 'Tab' || !folhaRef.current) return;
+      const focaveis = Array.from(
+        folhaRef.current.querySelectorAll<HTMLElement>('button, input, select, [tabindex]:not([tabindex="-1"])'),
+      ).filter((el) => !el.hasAttribute('disabled'));
+      if (!focaveis.length) return;
+      const primeiro = focaveis[0];
+      const ultimo = focaveis[focaveis.length - 1];
+      if (ev.shiftKey && document.activeElement === primeiro) { ev.preventDefault(); ultimo.focus(); }
+      else if (!ev.shiftKey && document.activeElement === ultimo) { ev.preventDefault(); primeiro.focus(); }
+    }
+    document.addEventListener('keydown', aoTeclar);
+    return () => document.removeEventListener('keydown', aoTeclar);
+  }, [aoFechar]);
+
+  const mudar = (parte: Partial<EscolhaPeriodoExportacao>) => aoMudar({ ...escolha, ...parte });
+
+  return (
+    <div
+      className="modal-fundo exportacao-fundo"
+      role="presentation"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) aoFechar(); }}
+    >
+      <section
+        ref={folhaRef}
+        className="modal folha-exportacao"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="exportacao-titulo"
+        aria-describedby="exportacao-resumo"
+      >
+        <div className="modal-cabecalho">
+          <div>
+            <p className="sobretitulo">Exportar · {ROTULOS_FORMATO[formato]}</p>
+            <h2 id="exportacao-titulo">Que período você quer salvar?</h2>
+          </div>
+          <button type="button" className="botao fantasma" onClick={aoFechar} disabled={exportando} aria-label="Fechar exportação">✕</button>
+        </div>
+
+        <div className="exportacao-opcoes" role="group" aria-label="Período da exportação">
+          {OPCOES_EXPORTACAO.map((opcao) => (
+            <button
+              key={opcao.valor}
+              type="button"
+              aria-pressed={escolha.opcao === opcao.valor}
+              className={`exportacao-opcao${escolha.opcao === opcao.valor ? ' ativa' : ''}`}
+              onClick={() => mudar({ opcao: opcao.valor })}
+              disabled={exportando}
+            >
+              <strong>{opcao.rotulo}</strong>
+              <small>{opcao.detalhe}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className="exportacao-campos">
+          {(escolha.opcao === 'dia' || escolha.opcao === 'semana') && (
+            <label>
+              <span>{escolha.opcao === 'dia' ? 'Dia' : 'Um dia da semana'}</span>
+              <input
+                type="date"
+                value={escolha.referencia}
+                max={hoje}
+                disabled={exportando}
+                onChange={(e) => e.target.value && mudar({ referencia: e.target.value })}
+              />
+            </label>
+          )}
+          {escolha.opcao === 'mes' && (
+            <label>
+              <span>Mês</span>
+              <input
+                type="month"
+                value={escolha.referencia.slice(0, 7)}
+                max={hoje.slice(0, 7)}
+                disabled={exportando}
+                onChange={(e) => e.target.value && mudar({ referencia: `${e.target.value}-01` })}
+              />
+            </label>
+          )}
+          {escolha.opcao === 'ano' && (
+            <label>
+              <span>Ano</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={2000}
+                max={partesData(hoje).ano}
+                value={partesData(escolha.referencia).ano}
+                disabled={exportando}
+                onChange={(e) => {
+                  const ano = Number(e.target.value);
+                  if (Number.isInteger(ano) && ano >= 2000 && ano <= partesData(hoje).ano) {
+                    mudar({ referencia: `${ano}-01-01` });
+                  }
+                }}
+              />
+            </label>
+          )}
+          {escolha.opcao === 'ultimos-meses' && (
+            <>
+              <div className="exportacao-meses-rapidos" role="group" aria-label="Quantidade rápida de meses">
+                {[2, 3, 6, 12].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    aria-pressed={escolha.meses === n}
+                    className={escolha.meses === n ? 'ativo' : ''}
+                    disabled={exportando}
+                    onClick={() => mudar({ meses: n })}
+                  >
+                    {n} meses
+                  </button>
+                ))}
+              </div>
+              <label>
+                <span>Quantidade de meses</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={60}
+                  value={escolha.meses}
+                  disabled={exportando}
+                  onChange={(e) => mudar({ meses: Number(e.target.value) })}
+                />
+              </label>
+              <label>
+                <span>Até o mês</span>
+                <input
+                  type="month"
+                  value={escolha.referencia.slice(0, 7)}
+                  max={hoje.slice(0, 7)}
+                  disabled={exportando}
+                  onChange={(e) => e.target.value && mudar({ referencia: `${e.target.value}-01` })}
+                />
+              </label>
+            </>
+          )}
+          {escolha.opcao === 'personalizado' && (
+            <>
+              <label>
+                <span>De</span>
+                <input
+                  type="date"
+                  value={escolha.inicioCustom}
+                  max={hoje}
+                  disabled={exportando}
+                  onChange={(e) => e.target.value && mudar({ inicioCustom: e.target.value })}
+                />
+              </label>
+              <label>
+                <span>Até</span>
+                <input
+                  type="date"
+                  value={escolha.fimCustom}
+                  max={hoje}
+                  disabled={exportando}
+                  onChange={(e) => e.target.value && mudar({ fimCustom: e.target.value })}
+                />
+              </label>
+            </>
+          )}
+        </div>
+
+        <div id="exportacao-resumo" className="exportacao-resumo" aria-live="polite">
+          {periodo ? (
+            <>
+              <strong>{periodo.titulo}</strong>
+              <span>{formatarData(periodo.inicio)} a {formatarData(periodo.fim)} · {ROTULOS_FORMATO[formato]}</span>
+              <small>{filtrosResumo}</small>
+            </>
+          ) : (
+            <strong className="exportacao-erro" role="alert">{resolvido.erro}</strong>
+          )}
+        </div>
+
+        <div className="exportacao-acoes">
+          <button type="button" className="botao secundario" onClick={aoFechar} disabled={exportando}>
+            Cancelar
+          </button>
+          <button
+            type="button"
+            className="botao primario"
+            onClick={aoConfirmar}
+            disabled={exportando || !periodo}
+          >
+            {exportando ? 'Gerando arquivo…' : `Salvar ${ROTULOS_FORMATO[formato]}`}
+          </button>
+        </div>
+      </section>
+    </div>
   );
 }
 

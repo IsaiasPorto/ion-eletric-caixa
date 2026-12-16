@@ -85,3 +85,4 @@ supabase/migrations/    migrations incrementais do banco
 public/                 logo e favicon
 vercel.json             rewrites e cabeçalhos de segurança
 ```
+- Exportações (PDF, Power BI .xlsx e CSVs) abrem uma folha de escolha de período: dia, semana, mês, ano, últimos meses (quantidade escolhível) ou personalizado, já pré-selecionando o recorte da tela e herdando os filtros; o arquivo é gerado com os dados do período escolhido e o nome indica as datas.
