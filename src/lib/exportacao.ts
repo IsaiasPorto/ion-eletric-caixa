@@ -266,9 +266,24 @@ const MARFIM: Cor = [0.984, 0.969, 0.933];
 const BEGE: Cor = [0.953, 0.918, 0.851];
 const TEXTO: Cor = [0.129, 0.22, 0.239];
 const MUTED: Cor = [0.408, 0.451, 0.435];
-const VERDE: Cor = [0.184, 0.49, 0.357];
-const VERMELHO: Cor = [0.722, 0.329, 0.314];
+const VERDE: Cor = [0.086, 0.639, 0.29]; // #16a34a
+const VERMELHO: Cor = [0.937, 0.267, 0.267]; // #ef4444
 const BRANCO: Cor = [1, 0.992, 0.973];
+// Mesma paleta vibrante dos gráficos da tela.
+const LARANJA: Cor = [0.976, 0.451, 0.086]; // #f97316 valores anteriores
+const CIANO: Cor = [0.024, 0.714, 0.831]; // #06b6d4 Pix
+const AZUL: Cor = [0.145, 0.388, 0.922]; // #2563eb Débito/saldo
+const ROXO: Cor = [0.576, 0.2, 0.918]; // #9333ea Crédito
+const ROSA: Cor = [0.925, 0.282, 0.6]; // #ec4899
+const AMARELO: Cor = [0.918, 0.702, 0.031]; // #eab308
+const CORES_GRAFICO_PDF: Cor[] = [LARANJA, CIANO, VERDE, AZUL, ROXO, ROSA, AMARELO];
+const CORES_FORMA_PDF: Record<string, Cor> = {
+  'valores-anteriores': LARANJA,
+  pix: CIANO,
+  dinheiro: VERDE,
+  debito: AZUL,
+  credito: ROXO,
+};
 
 function pdfTexto(v: string): string {
   const mapa: Record<string, string> = {
@@ -404,7 +419,7 @@ function graficoEvolucao(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: numbe
   const r = dados.resumo;
   pdf.retangulo(x, y, w, h, BRANCO, [0.894, 0.843, 0.749]);
   pdf.texto('Evolução do período', x + 18, y + 28, 17, 'F3', PETROLEO);
-  pdf.textoQuebrado('Verde: entradas no site. Dourado sobre a barra: valores anteriores/fora do site. Vermelho: saídas. Linha: saldo dos lançamentos.', x + 18, y + 47, w - 36, 8.2, 'F1', MUTED, 11);
+  pdf.textoQuebrado('Verde: entradas no site. Laranja sobre a barra: valores anteriores/fora do site. Vermelho: saídas. Linha azul: saldo dos lançamentos.', x + 18, y + 47, w - 36, 8.2, 'F1', MUTED, 11);
   const gx = x + 34;
   const gy = y + 78;
   const gw = w - 58;
@@ -425,7 +440,7 @@ function graficoEvolucao(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: numbe
     const ha = (p.anteriores / max) * (gh / 2);
     const hs = (p.saidas / max) * (gh / 2);
     if (he > 0) pdf.retangulo(centro - larguraBarra - 1, zero - he, larguraBarra, he, VERDE);
-    if (ha > 0) pdf.retangulo(centro - larguraBarra - 1, zero - he - ha, larguraBarra, ha, DOURADO_ESCURO);
+    if (ha > 0) pdf.retangulo(centro - larguraBarra - 1, zero - he - ha, larguraBarra, ha, LARANJA);
     if (hs > 0) pdf.retangulo(centro + 1, zero, larguraBarra, hs, VERMELHO);
     const ySaldo = zero - (p.saldo / max) * (gh / 2);
     pontosSaldo.push([centro, ySaldo]);
@@ -434,9 +449,9 @@ function graficoEvolucao(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: numbe
     }
   });
   for (let i = 1; i < pontosSaldo.length; i++) {
-    pdf.linha(pontosSaldo[i - 1][0], pontosSaldo[i - 1][1], pontosSaldo[i][0], pontosSaldo[i][1], DOURADO, 1.6);
+    pdf.linha(pontosSaldo[i - 1][0], pontosSaldo[i - 1][1], pontosSaldo[i][0], pontosSaldo[i][1], AZUL, 1.6);
   }
-  pontosSaldo.forEach(([px, py]) => pdf.circulo(px, py, 2.2, DOURADO));
+  pontosSaldo.forEach(([px, py]) => pdf.circulo(px, py, 2.2, AZUL));
 }
 
 function barrasHorizontais(pdf: Pdf, titulo: string, explicacao: string, grupos: GrupoBI[], x: number, y: number, w: number, h: number, limite = 6) {
@@ -451,7 +466,7 @@ function barrasHorizontais(pdf: Pdf, titulo: string, explicacao: string, grupos:
     const yy = inicio + i * alturaLinha;
     pdf.texto(g.rotulo.slice(0, 24), x + 18, yy + 10, 8.5, 'F2', PETROLEO);
     pdf.retangulo(x + 18, yy + 15, w - 126, 7, BEGE);
-    pdf.retangulo(x + 18, yy + 15, Math.max(2, ((w - 126) * g.entradas) / max), 7, g.chave === 'valores-anteriores' ? DOURADO_ESCURO : i === 0 ? DOURADO : PETROLEO2);
+    pdf.retangulo(x + 18, yy + 15, Math.max(2, ((w - 126) * g.entradas) / max), 7, CORES_FORMA_PDF[g.chave] ?? CORES_GRAFICO_PDF[i % CORES_GRAFICO_PDF.length]);
     pdf.texto(`${formatarBRL(g.entradas)} · ${g.participacaoEntradas.toFixed(0)}%`, x + w - 18, yy + 12, 7.8, 'F1', MUTED, 'direita');
   });
   if (!itens.length) pdf.texto('Sem dados neste recorte.', x + 18, inicio + 14, 9, 'F1', MUTED);
@@ -505,7 +520,7 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
   barrasHorizontais(
     pdf,
     'Formas de pagamento',
-    'Formas do site e, separado em dourado escuro, valores anteriores sem forma definida.',
+    'Cada forma com sua cor; valores anteriores em laranja, sem forma definida.',
     r.porForma,
     558,
     272,
@@ -529,7 +544,10 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
   if (r.meta) {
     pdf.texto(`${Math.min(999, r.metaPercentual).toFixed(1)}%`, 578, 478, 34, 'F3', BRANCO);
     pdf.retangulo(578, 496, 202, 9, [0.18, 0.34, 0.36]);
-    pdf.retangulo(578, 496, Math.max(3, 202 * Math.min(1, r.metaPercentual / 100)), 9, DOURADO);
+    const larguraSiteMeta = 202 * Math.min(1, r.entradasSite / r.meta);
+    const larguraAnterioresMeta = Math.min(202 - larguraSiteMeta, 202 * (r.valoresAnteriores / r.meta));
+    if (larguraSiteMeta > 0) pdf.retangulo(578, 496, Math.max(3, larguraSiteMeta), 9, VERDE);
+    if (larguraAnterioresMeta > 0) pdf.retangulo(578 + larguraSiteMeta, 496, larguraAnterioresMeta, 9, LARANJA);
     pdf.textoQuebrado(
       `${formatarBRL(r.entradasSite)} no site + ${formatarBRL(r.valoresAnteriores)} anteriores = ${formatarBRL(r.entradasConsideradas)}. ` +
       (r.metaAtingida

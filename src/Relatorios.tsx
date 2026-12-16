@@ -49,13 +49,16 @@ const PRESETS: { valor: PresetPeriodo; rotulo: string; rotuloCurto?: string }[] 
   { valor: 'personalizado', rotulo: 'Personalizado', rotuloCurto: 'Personal.' },
 ];
 
+// Paleta vibrante dos gráficos: cada forma com uma cor bem diferente da
+// outra (laranja, ciano, verde, azul e roxo), sem tons de marrom parecidos.
 const CORES_FORMA: Record<string, string> = {
-  debito: '#2b5d61',
-  credito: '#8a6d9e',
-  pix: '#2f8f83',
-  dinheiro: '#b9975b',
-  'valores-anteriores': '#8a6d3b',
+  'valores-anteriores': '#f97316',
+  pix: '#06b6d4',
+  dinheiro: '#16a34a',
+  debito: '#2563eb',
+  credito: '#9333ea',
 };
+const CORES_GRAFICO = ['#f97316', '#06b6d4', '#16a34a', '#2563eb', '#9333ea', '#ec4899', '#eab308'];
 
 export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePessoa, avisar }: Props) {
   const hoje = hojeBahia();
@@ -422,7 +425,7 @@ function GraficoEvolucao({ resumo }: { resumo: ReturnType<typeof calcularBI> }) 
         <div>
           <p className="sobretitulo">Evolução</p>
           <h2 id="bi-evolucao-titulo">Entradas, saídas e saldo</h2>
-          <p>Verde é entrada no site; dourado escuro sobre a barra é valor anterior/fora do site; vermelho sai; a linha mostra o saldo dos lançamentos.</p>
+          <p>Verde é entrada no site; laranja sobre a barra é valor anterior/fora do site; vermelho sai; a linha mostra o saldo dos lançamentos.</p>
         </div>
         <div className="legenda"><span><i className="entrada" />No site</span>{resumo.valoresAnteriores > 0 && <span><i className="anteriores" />Valores anteriores</span>}<span><i className="saida" />Saídas (para baixo)</span><span>— Saldo lançamentos</span></div>
       </div>
@@ -458,11 +461,12 @@ function GraficoEvolucao({ resumo }: { resumo: ReturnType<typeof calcularBI> }) 
 }
 
 function GraficoFormas({ grupos }: { grupos: GrupoBI[] }) {
+  const totalConsiderado = grupos.reduce((acc, g) => acc + g.entradas, 0);
   let acumulado = 0;
   const fatias = grupos.map((g) => {
     const inicio = acumulado;
     acumulado += g.participacaoEntradas;
-    return `${CORES_FORMA[g.chave] ?? '#b9975b'} ${inicio}% ${acumulado}%`;
+    return `${CORES_FORMA[g.chave] ?? '#f97316'} ${inicio}% ${acumulado}%`;
   });
   const fundo = acumulado > 0 ? `conic-gradient(${fatias.join(', ')})` : 'conic-gradient(#eadfc9 0 100%)';
   return (
@@ -471,13 +475,16 @@ function GraficoFormas({ grupos }: { grupos: GrupoBI[] }) {
       <h2 id="bi-formas-titulo">Formas de pagamento</h2>
       <p className="subtitulo">De onde vieram as entradas do período. Valores anteriores aparecem separados, sem forma definida.</p>
       <div className="bi-donut-wrap">
-        <div className="bi-donut" style={{ background: fundo }} role="img" aria-label="Gráfico de participação por forma de pagamento">
-          <span>Considerado</span>
+        <div className="bi-donut" style={{ background: fundo }} role="img" aria-label={`Gráfico de participação por forma de pagamento. Total considerado: ${formatarBRL(totalConsiderado)}`}>
+          <span className="bi-donut-centro">
+            <small>Total considerado</small>
+            <strong><ValorBRL valor={totalConsiderado} /></strong>
+          </span>
         </div>
         <ul className="bi-legenda-formas">
           {grupos.map((g) => (
             <li key={g.chave}>
-              <i style={{ background: CORES_FORMA[g.chave] ?? '#b9975b' }} />
+              <i style={{ background: CORES_FORMA[g.chave] ?? '#f97316' }} />
               <span>{g.rotulo}</span>
               <strong><ValorBRL valor={g.entradas} /></strong>
               <small><ValorPercentual valor={g.participacaoEntradas} /></small>
@@ -501,7 +508,7 @@ function BarrasGrupos({ titulo, explicacao, grupos, limite }: { titulo: string; 
         {itens.length ? itens.map((g, i) => (
           <div className="bi-barra-linha" key={g.chave}>
             <div><strong>{g.rotulo}</strong><span><ValorBRL valor={g.entradas} /> · <ValorPercentual valor={g.participacaoEntradas} casas={0} /></span></div>
-            <div className="bi-barra-fundo"><span className={g.chave === 'valores-anteriores' ? 'anteriores' : i === 0 ? 'destaque' : ''} style={{ width: `${Math.max(2, (g.entradas / max) * 100)}%` }} /></div>
+            <div className="bi-barra-fundo"><span className={g.chave === 'valores-anteriores' ? 'anteriores' : ''} style={{ width: `${Math.max(2, (g.entradas / max) * 100)}%`, ...(g.chave === 'valores-anteriores' ? {} : { background: CORES_GRAFICO[i % CORES_GRAFICO.length] }) }} /></div>
             <small>{g.chave === 'valores-anteriores' ? 'Valor mensal manual fora do site; sem lançamento individual' : <>Saldo <ValorBRL valor={g.saldo} /> · {g.qtd} lançamento(s)</>}</small>
           </div>
         )) : <p className="nota">Sem dados neste recorte.</p>}

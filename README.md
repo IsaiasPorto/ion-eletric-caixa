@@ -11,7 +11,7 @@ Aplicativo web para substituir o caderno de caixa da loja: lançamentos diários
 - Semana da loja de sábado a sexta-feira; dias futuros bloqueados.
 - Metas com valores lançados no site e valores anteriores separados.
 - Histórico agrupado por ano, mês e dia, busca e filtros.
-- Relatórios com indicadores, gráficos e exportação em PDF, XLSX e CSV.
+- Relatórios com indicadores, gráficos em cores vibrantes e bem distintas por forma de pagamento e exportação em PDF, XLSX e CSV.
 - Comprovante privado (foto ou arquivo) anexado às saídas.
 - Acesso de administrador e funcionários, incluindo aparelhos aprovados sem PIN por período limitado.
 - Acesso revogado fica sem nenhuma ação do caixa, somente **Sair** ou **Trocar de usuário**; o administrador pode apagar autorizações revogadas, recusadas ou expiradas da lista de acessos.
