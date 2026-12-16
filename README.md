@@ -14,6 +14,7 @@ Aplicativo web para substituir o caderno de caixa da loja: lançamentos diários
 - Relatórios com indicadores, gráficos e exportação em PDF, XLSX e CSV.
 - Comprovante privado (foto ou arquivo) anexado às saídas.
 - Acesso de administrador e funcionários, incluindo aparelhos aprovados sem PIN por período limitado.
+- Acesso revogado fica sem nenhuma ação do caixa, somente **Sair** ou **Trocar de usuário**; o administrador pode apagar autorizações revogadas, recusadas ou expiradas da lista de acessos.
 - Auditoria de acessos e alterações para administradores.
 - Layout responsivo para computador e celular.
 

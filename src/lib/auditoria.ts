@@ -53,6 +53,7 @@ const ROTULOS: Record<string, string> = {
   acesso_recusado: 'Solicitação recusada',
   acesso_revogado: 'Aparelho revogado',
   acesso_expirado: 'Autorização vencida',
+  acesso_apagado: 'Autorização apagada da lista',
 };
 
 export function rotuloAcao(acao: string): string {

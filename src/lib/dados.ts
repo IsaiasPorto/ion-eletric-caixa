@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { estadoDispositivoAtivo } from './dispositivo';
+import { estadoDispositivoAtivo, type StatusDispositivo } from './dispositivo';
 import { dataValida, type Forma, type LinhaCsv, type LinhaSoma, type Tipo } from './caixa';
 
 export type Papel = 'admin' | 'funcionario';
@@ -15,6 +15,8 @@ export interface Eu {
   sessaoExpiraEm: string | null;
   /** Quando o usuário comum usou a única alteração própria de nome (null = chance disponível). */
   nomeAlteradoEm: string | null;
+  /** Status do aparelho sem PIN (null p/ e-mail): revogado trava a tela. */
+  statusDispositivo: StatusDispositivo | null;
 }
 
 export interface Pessoa {
@@ -159,6 +161,7 @@ export async function carregarEu(): Promise<Eu | null> {
       tipoAcesso: 'dispositivo',
       sessaoExpiraEm: dispositivo.sessaoExpiraEm,
       nomeAlteradoEm: dispositivo.nomeAlteradoEm,
+      statusDispositivo: dispositivo.status,
     };
   }
   const [perfil, papel, admin] = await Promise.all([
@@ -178,6 +181,7 @@ export async function carregarEu(): Promise<Eu | null> {
     tipoAcesso: 'email',
     sessaoExpiraEm: null,
     nomeAlteradoEm: (perfil.data?.nome_alterado_em as string | null) ?? null,
+    statusDispositivo: null,
   };
 }
 

@@ -89,7 +89,6 @@ import {
   listarSolicitacoesDispositivo,
   reivindicarPrimeiroAdminDispositivo,
   removerContaDispositivo,
-  revogarProprioDispositivo,
   solicitarAcessoDispositivo,
   type EstadoDispositivo,
   type SolicitacaoDispositivo,
@@ -403,12 +402,6 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
     } catch (e) { avisar(traduzirErro(e), true); }
     finally { setPendente(false); }
   }
-  async function sairAparelho() {
-    if (!window.confirm('Remover este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) return;
-    try { await revogarProprioDispositivo(); } catch { /* remove local mesmo assim */ }
-    removerContaDispositivo(eu.id);
-    await sairParaTelaInicial();
-  }
   async function solicitarNovamente() {
     setPendente(true);
     try {
@@ -416,14 +409,34 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
       window.location.reload();
     } catch (e) { avisar(traduzirErro(e), true); setPendente(false); }
   }
-  const recusado = estado?.status === 'recusado' || estado?.status === 'revogado' || estado?.status === 'expirado';
-  const autorizacaoVencida = estado?.status === 'expirado' && Boolean(estado?.sessaoExpiraEm);
+  const statusAparelho = estado?.status ?? eu.statusDispositivo;
+  const recusado = statusAparelho === 'recusado' || statusAparelho === 'revogado' || statusAparelho === 'expirado';
+  const autorizacaoVencida = statusAparelho === 'expirado' && Boolean(estado?.sessaoExpiraEm ?? eu.sessaoExpiraEm);
+  // Revogado (aparelho) ou conta de e-mail sem liberação: tela travada.
+  // Nenhuma navegação nem ação do caixa; só Sair ou Trocar de usuário.
+  // Os dados já carregados somem porque a área logada é desmontada.
+  const bloqueado = eu.existeAdmin && (eu.tipoAcesso === 'email'
+    || statusAparelho === 'revogado' || statusAparelho === 'recusado');
+  if (bloqueado) {
+    return (
+      <main className="centro"><section className="cartao estreito">
+        <MarcaLogo />
+        <p className="sobretitulo">Olá, {eu.nome}</p>
+        <h1>Acesso revogado</h1>
+        <p>Seu acesso ao caixa foi revogado{eu.tipoAcesso === 'email' ? ' ou ainda não foi liberado' : ''} pelo administrador. Você não pode ver nem alterar lançamentos, relatórios ou configurações. Fale com o administrador se isso foi um engano.</p>
+        <div className="acoes">
+          <button className="botao secundario" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button>
+          <button className="botao primario" onClick={() => void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo')}>Sair</button>
+        </div>
+      </section></main>
+    );
+  }
   return (
     <main className="centro"><section className="cartao estreito">
       <MarcaLogo />
       <p className="sobretitulo">Olá, {eu.nome}</p>
       {autorizacaoVencida ? <><h1>Autorização vencida</h1><p>O acesso sem PIN deste aparelho vale por 1 mês e venceu{estado?.sessaoExpiraEm ? <> em <strong>{formatarDataHora(estado.sessaoExpiraEm)}</strong></> : ''}. Solicite de novo abaixo e peça ao administrador para aprovar outra vez.</p><button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar nova autorização'}</button></>
-      : recusado ? <><h1>Acesso não liberado</h1><p>Esta solicitação foi {estado?.status === 'expirado' ? 'expirada' : estado?.status}. Fale com o administrador ou solicite novamente neste aparelho.</p>{estado?.status === 'expirado' && <button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar novamente'}</button>}</>
+      : recusado ? <><h1>Acesso não liberado</h1><p>Esta solicitação foi {statusAparelho === 'expirado' ? 'expirada' : statusAparelho}. Fale com o administrador ou solicite novamente neste aparelho.</p>{statusAparelho === 'expirado' && <button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar novamente'}</button>}</>
       : !eu.existeAdmin ? <><h1>Configuração inicial</h1><p>Esta loja ainda não tem administrador. O chefe deve confirmar abaixo para assumir a administração. Depois disso, novos aparelhos dependerão da aprovação dele.</p><button className="botao primario" disabled={pendente} onClick={() => void virarAdmin()}>{pendente ? 'Aguarde…' : 'Sou o chefe — tornar-me administrador'}</button></>
       : <><h1>Aguardando aprovação</h1><p>Peça ao administrador para aprovar este aparelho em <strong>Configurações → Solicitações de acesso</strong>. A aprovação vale por 1 mês. Esta tela atualiza sozinha.</p>
         {estado?.codigoConferencia && <p className="aviso sucesso">Código de conferência deste aparelho: <strong>{estado.codigoConferencia}</strong><br /><small>Mostre ao chefe para ele confirmar que está aprovando a pessoa certa.</small></p>}
@@ -432,9 +445,8 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
         <button className="botao secundario" onClick={() => { void recarregar(); void carregarEstado(); }}>Verificar novamente</button>
         {eu.tipoAcesso === 'dispositivo' ? <>
           <button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button>
-          <button className="botao fantasma" onClick={() => { if (window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(true); }}>Sair e bloquear</button>
-          <button className="botao fantasma perigo-texto" onClick={() => void sairAparelho()}>Remover este aparelho</button>
-        </> : <button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Sair</button>}
+          <button className="botao fantasma" onClick={() => { if (window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(true); }}>Sair</button>
+        </> : <><button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button><button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Sair</button></>}
       </div>
     </section></main>
   );
@@ -548,11 +560,17 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
       if (document.visibilityState !== 'visible') return;
       void recarregarTudo(false, true); void recarregarEu();
     }, 45000);
+    // Revogação precisa derrubar a tela rápido: confere o papel a cada 10s.
+    // Ao perder o papel, a área logada desmonta e os dados somem da tela.
+    const intervaloPapel = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void recarregarEu();
+    }, 10000);
     const aoFocar = () => { void recarregarEu(); };
     const aoVoltar = () => { if (document.visibilityState === 'visible') { void recarregarTudo(false, true); void recarregarEu(); } };
     window.addEventListener('focus', aoFocar);
     document.addEventListener('visibilitychange', aoVoltar);
-    return () => { window.clearTimeout(timer); window.clearInterval(intervalo); window.removeEventListener('focus', aoFocar); document.removeEventListener('visibilitychange', aoVoltar); void supabase.removeChannel(canal); };
+    return () => { window.clearTimeout(timer); window.clearInterval(intervalo); window.clearInterval(intervaloPapel); window.removeEventListener('focus', aoFocar); document.removeEventListener('visibilitychange', aoVoltar); void supabase.removeChannel(canal); };
   }, [recarregarEu, recarregarTudo]);
 
   const hoje = hojeBahia();

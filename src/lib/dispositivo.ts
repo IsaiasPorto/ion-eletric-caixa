@@ -170,3 +170,14 @@ export async function decidirAcessoDispositivo(
   });
   if (error) throw error;
 }
+
+/** Autorizações encerradas podem sair da lista de acessos. Ativa ou
+ *  pendente nunca pode ser apagada por essa via (o banco confere também). */
+export function podeApagarAcesso(status: StatusDispositivo): boolean {
+  return status === 'revogado' || status === 'recusado' || status === 'expirado';
+}
+
+export async function apagarAcessoDispositivo(id: string): Promise<void> {
+  const { error } = await supabase.rpc('apagar_acesso_dispositivo', { p_id: id });
+  if (error) throw error;
+}

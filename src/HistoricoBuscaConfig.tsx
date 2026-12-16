@@ -80,6 +80,7 @@ import { ValorBRL, ValorInteiro, ValorPercentual } from './lib/valorAnimado';
 import { useCarrosselAtivo } from './lib/carrossel';
 const Relatorios = lazy(() => import('./Relatorios'));
 import {
+  apagarAcessoDispositivo,
   ativarContaDispositivo,
   contaDispositivoAtiva,
   contasDispositivo,
@@ -87,6 +88,7 @@ import {
   desativarContaDispositivo,
   estadoDispositivoAtivo,
   listarSolicitacoesDispositivo,
+  podeApagarAcesso,
   reivindicarPrimeiroAdminDispositivo,
   removerContaDispositivo,
   revogarProprioDispositivo,
@@ -663,13 +665,25 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
     finally { setPendente(null); }
   }
 
+  async function apagarSolicitacao(sol: SolicitacaoDispositivo) {
+    const rotulo = sol.status === 'revogado' ? 'revogada' : sol.status === 'recusado' ? 'recusada' : 'expirada';
+    if (!window.confirm(`Apagar a autorização ${rotulo} de ${sol.nome} da lista de acessos? Ela some do histórico de solicitações. Os lançamentos e dados do caixa não são apagados. Se a pessoa voltar, precisará solicitar acesso de novo.`)) return;
+    setPendente(`dispositivo-${sol.id}`);
+    try {
+      await apagarAcessoDispositivo(sol.id);
+      avisar('Autorização apagada da lista de acessos.');
+      await Promise.all([carregarSolicitacoes(), recarregar()]);
+    } catch (e) { avisar(traduzirErro(e), true); }
+    finally { setPendente(null); }
+  }
+
   return <section>
     <div className="cabecalho-periodo"><div><p className="sobretitulo">{admin ? 'Administrador' : 'Minha conta'}</p><h1><em>Configurações</em></h1><p className="atualizado">{admin ? 'Usuários, metas, valores anteriores e categorias da loja.' : 'Seu nome exibido nos lançamentos.'}</p></div></div>
     <div className="grade-config">
       {admin && <>
       <section className="cartao config-cartao largo-config">
         <h2>Solicitações de acesso sem PIN</h2>
-        <p className="subtitulo">Confira o código mostrado no aparelho da pessoa antes de aprovar. A aprovação vale por <strong>1 mês</strong>; depois a pessoa solicita de novo e você aprova outra vez. Revogue se o aparelho for perdido ou trocado.</p>
+        <p className="subtitulo">Confira o código mostrado no aparelho da pessoa antes de aprovar. A aprovação vale por <strong>1 mês</strong>; depois a pessoa solicita de novo e você aprova outra vez. Revogue se o aparelho for perdido ou trocado. Autorização revogada, recusada ou expirada pode ser apagada da lista; os lançamentos da pessoa permanecem.</p>
         <div className="acoes"><button type="button" className="botao secundario pequeno" onClick={() => void carregarSolicitacoes()}>Atualizar solicitações</button></div>
         {erroSolicitacoes && <p className="aviso erro" role="alert">Não foi possível carregar as solicitações: {erroSolicitacoes}</p>}
         <div className="solicitacoes">{solicitacoes.length ? solicitacoes.map((sol) => <article key={sol.id} className="solicitacao-linha">
@@ -681,6 +695,7 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
             {sol.status === 'aprovado' && <button className="botao fantasma pequeno perigo-texto" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'revogar')}>Revogar aparelho</button>}
             {(sol.status === 'revogado' || sol.status === 'recusado') && <button className="botao secundario pequeno" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'reativar', sol.papel ?? 'funcionario')}>Reativar por 1 mês</button>}
             {sol.status === 'expirado' && <span className="nota">Aguardando nova solicitação da pessoa</span>}
+            {podeApagarAcesso(sol.status) && <button className="botao fantasma pequeno perigo-texto" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void apagarSolicitacao(sol)}>Apagar</button>}
           </div>
         </article>) : <p className="nota">Nenhuma solicitação de aparelho ainda.</p>}</div>
       </section>
