@@ -77,7 +77,7 @@ import {
   type ArquivoComprovante,
 } from './lib/comprovante';
 import { ValorBRL, ValorInteiro, ValorPercentual } from './lib/valorAnimado';
-import { useCarrosselAtivo } from './lib/carrossel';
+import { Carrossel } from './lib/Carrossel';
 const Relatorios = lazy(() => import('./Relatorios'));
 import {
   apagarAcessoDispositivo,
@@ -403,7 +403,6 @@ function AuditoriaAtividade() {
   const [carregando, setCarregando] = useState(true);
   const [erroAuditoria, setErroAuditoria] = useState<string | null>(null);
   const [grupo, setGrupo] = useState<GrupoAuditoria>('todos');
-  const filtrosRef = useCarrosselAtivo<HTMLDivElement>(grupo);
   const [temMais, setTemMais] = useState(false);
   // Hoje nasce aberto e dias passados recolhidos; o toque do admin manda.
   const [diasAbertosManual, setDiasAbertosManual] = useState<Set<string>>(new Set());
@@ -448,7 +447,7 @@ function AuditoriaAtividade() {
       <h2 id="titulo-auditoria">Atividade e auditoria</h2>
       <p className="subtitulo">Quem entrou e quem salvou ou alterou algo, com data e hora da Bahia. Somente o administrador vê esta lista. Os registros começam a partir da ativação da auditoria; o que aconteceu antes não é reconstruído.</p>
       <div className="auditoria-controles">
-        <div ref={filtrosRef} className="segmentado carrossel" aria-label="Filtrar atividade">
+        <Carrossel dependencia={grupo} className="segmentado" ariaLabel="Filtrar atividade">
           {([
             ['todos', 'Tudo'],
             ['logins', 'Logins'],
@@ -461,7 +460,7 @@ function AuditoriaAtividade() {
               {rotulo}
             </button>
           ))}
-        </div>
+        </Carrossel>
         <button type="button" className="botao secundario pequeno" disabled={carregando}
           onClick={() => void carregar()}>
           {carregando ? 'Atualizando…' : 'Atualizar'}

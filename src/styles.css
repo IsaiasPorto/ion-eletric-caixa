@@ -1625,14 +1625,16 @@ html { overflow-anchor: none; }
 
 .valor-animado { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* ===== Seletores em carrossel no mobile =====
+/* ===== Seletores em carrossel no mobile (loop contínuo) =====
    Navegação principal, filtros da auditoria, presets dos Relatórios e dias
    da semana: em vez de espremer os botões até o texto sobrepor, a faixa
-   desliza na horizontal com itens em largura natural. O item ativo é
-   centrado pelo hook useCarrosselAtivo; depois de uma pausa a faixa
-   desliza devagar como vitrine (vai e volta), pausando ao tocar, focar
-   ou passar o mouse. O fade nas bordas avisa que há mais itens, sem
-   barra de rolagem. Desktop continua parado/centrado. */
+   desliza na horizontal com itens em largura natural. A sequência é
+   repetida em cópias que emendam o fim no início, como letreiro infinito:
+   desliza devagar sempre no mesmo sentido, sem ping-pong e sem pausa nas
+   pontas, pausando ao tocar, focar ou passar o mouse. O item ativo é
+   centrado pelo hook useCarrosselAtivo. Cópias só aparecem no mobile com
+   loop ativo (sequência maior que a faixa); desktop, sequência que cabe e
+   prefers-reduced-motion ficam sem cópias e sem movimento automático. */
 @media (max-width: 760px) {
   .carrossel {
     flex-wrap: nowrap;
@@ -1641,12 +1643,16 @@ html { overflow-anchor: none; }
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
-    /* Sem snap: ele brigaria com o deslize lento e contínuo da vitrine. */
+    /* Sem snap: ele brigaria com o deslize lento e contínuo do letreiro. */
     scroll-snap-type: none;
     scroll-behavior: auto;
     scroll-padding-inline: 28px;
   }
   .carrossel::-webkit-scrollbar { display: none; }
+  /* Cópias do loop: escondidas até o hook confirmar que a sequência
+     não cabe na faixa e ligar o loop contínuo. */
+  .carrossel > [data-carrossel-copia] { display: none; }
+  .carrossel.loop-ativo > [data-carrossel-copia] { display: block; }
   .carrossel > button {
     flex: 0 0 auto;
     width: auto;
@@ -1691,6 +1697,10 @@ html { overflow-anchor: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .carrossel { scroll-snap-type: none; }
+  .carrossel > [data-carrossel-copia] { display: none !important; }
+}
+@media (min-width: 761px) {
+  .carrossel > [data-carrossel-copia] { display: none !important; }
 }
 
 /* ===== Comprovante de saída ===== */

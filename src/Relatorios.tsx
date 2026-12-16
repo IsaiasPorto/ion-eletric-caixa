@@ -20,7 +20,7 @@ import {
 } from './lib/bi';
 import { baixarBlob, gerarPdfRelatorio, gerarXlsxPowerBI } from './lib/exportacao';
 import { ValorAnimado, ValorBRL, ValorPercentual } from './lib/valorAnimado';
-import { useCarrosselAtivo } from './lib/carrossel';
+import { Carrossel } from './lib/Carrossel';
 import {
   exportarLancamentos,
   listarMetas,
@@ -60,7 +60,6 @@ const CORES_FORMA: Record<string, string> = {
 export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePessoa, avisar }: Props) {
   const hoje = hojeBahia();
   const [preset, setPreset] = useState<PresetPeriodo>('mes');
-  const presetsRef = useCarrosselAtivo<HTMLDivElement>(preset);
   const [referencia, setReferencia] = useState(hoje);
   const [inicioCustom, setInicioCustom] = useState(hoje.slice(0, 8) + '01');
   const [fimCustom, setFimCustom] = useState(hoje);
@@ -223,7 +222,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
       </div>
 
       <form className={`cartao bi-filtros${preset === 'personalizado' ? ' personalizado' : ''}`} onSubmit={(e) => { e.preventDefault(); void carregar(); }}>
-        <div ref={presetsRef} className="bi-presets carrossel" aria-label="Período do relatório">
+        <Carrossel dependencia={preset} className="bi-presets" ariaLabel="Período do relatório">
           {PRESETS.map((p) => (
             <button
               key={p.valor}
@@ -235,7 +234,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
               {p.rotuloCurto ? <><span className="rotulo-longo">{p.rotulo}</span><span className="rotulo-curto">{p.rotuloCurto}</span></> : p.rotulo}
             </button>
           ))}
-        </div>
+        </Carrossel>
 
         {preset === 'personalizado' ? (
           <>

@@ -1,6 +1,13 @@
 import cssBruto from '../styles.css?raw';
 import { describe, expect, it } from 'vitest';
-import { avancarCarrossel, destinoParaCentrar, ladosEscondidos, podeMoverCarrossel } from './carrossel';
+import {
+  avancarLoopCarrossel,
+  destinoLoopParaCentrar,
+  destinoParaCentrar,
+  ladosEscondidos,
+  normalizarLoopCarrossel,
+  podeMoverCarrossel,
+} from './carrossel';
 
 describe('carrossel de seletores', () => {
   it('centra o item ativo dentro da faixa', () => {
@@ -16,13 +23,34 @@ describe('carrossel de seletores', () => {
     expect(destinoParaCentrar(0, 0, 720, 500, 120, -10)).toBe(0);
   });
 
-  it('vitrine avança devagar e inverte nas bordas', () => {
-    // 16px/s: em 1s anda 16px; quadros longos são limitados a 50ms.
-    expect(avancarCarrossel(0, 1, 1000, 200).posicao).toBeCloseTo(0.8);
-    expect(avancarCarrossel(100, 1, 50, 200)).toEqual({ posicao: 100.8, direcao: 1, chegouBorda: false });
-    expect(avancarCarrossel(199.9, 1, 50, 200)).toEqual({ posicao: 200, direcao: -1, chegouBorda: true });
-    expect(avancarCarrossel(0.1, -1, 50, 200)).toEqual({ posicao: 0, direcao: 1, chegouBorda: true });
-    expect(avancarCarrossel(0, 1, 50, 0)).toEqual({ posicao: 0, direcao: 1, chegouBorda: false });
+  it('letreiro avança devagar sempre no mesmo sentido e emenda no fim', () => {
+    // Sequência de 500px, cópia do meio em [500, 1000). 16px/s, quadro
+    // limitado a 50ms: cada passo anda 0,8px, sem inverter nunca.
+    expect(avancarLoopCarrossel(500, 1000, 500)).toBeCloseTo(500.8);
+    expect(avancarLoopCarrossel(700, 50, 500)).toBeCloseTo(700.8);
+    // Perto do fim da cópia do meio, emenda direto para o início dela:
+    // 999,9 + 0,8 passa de 1000 e volta para 500,7 (mesma imagem, sem salto).
+    expect(avancarLoopCarrossel(999.9, 50, 500)).toBeCloseTo(500.7);
+    expect(avancarLoopCarrossel(500, 50, 0)).toBe(500);
+  });
+
+  it('normalização traz qualquer posição para a cópia do meio', () => {
+    expect(normalizarLoopCarrossel(0, 500)).toBe(500);
+    expect(normalizarLoopCarrossel(250, 500)).toBe(750);
+    expect(normalizarLoopCarrossel(750, 500)).toBe(750);
+    expect(normalizarLoopCarrossel(1250, 500)).toBe(750);
+    expect(normalizarLoopCarrossel(-100, 500)).toBe(900);
+    expect(normalizarLoopCarrossel(10, 0)).toBe(10);
+  });
+
+  it('centrar no loop escolhe a cópia mais perto da posição atual', () => {
+    // Destino 620 na cópia do meio, posição 700: fica em 620.
+    expect(destinoLoopParaCentrar(620, 500, 700)).toBe(620);
+    // Destino 980 com posição 520: a cópia anterior (480) está mais perto
+    // do que andar a faixa inteira até 980.
+    expect(destinoLoopParaCentrar(980, 500, 520)).toBe(480);
+    // Destino calculado numa cópia qualquer é normalizado antes.
+    expect(destinoLoopParaCentrar(120, 500, 700)).toBe(620);
   });
 
   it('só move no mobile, visível, sem interação e depois da pausa', () => {
@@ -58,7 +86,7 @@ describe('CSS do carrossel mobile', () => {
   const css = cssBruto as string;
   const bloco = css.slice(css.indexOf('Seletores em carrossel no mobile'));
 
-  it('carrossel desliza sem snap brigando com a vitrine e itens em largura natural', () => {
+  it('carrossel desliza sem snap brigando com o letreiro e itens em largura natural', () => {
     expect(bloco).toContain('overflow-x: auto');
     expect(bloco).toContain('scroll-snap-type: none');
     expect(bloco).not.toContain('scroll-snap-type: x proximity');
@@ -73,6 +101,13 @@ describe('CSS do carrossel mobile', () => {
     const aperto = css.lastIndexOf('.auditoria-controles .segmentado { overflow: hidden; }');
     expect(aperto).toBeGreaterThan(-1);
     expect(css.indexOf('Seletores em carrossel no mobile')).toBeGreaterThan(aperto);
+  });
+
+  it('cópias do loop só aparecem no mobile com loop ativo', () => {
+    expect(bloco).toContain('.carrossel > [data-carrossel-copia] { display: none; }');
+    expect(bloco).toContain('.carrossel.loop-ativo > [data-carrossel-copia] { display: block; }');
+    expect(bloco).toContain('@media (min-width: 761px)');
+    expect(bloco).toContain('@media (prefers-reduced-motion: reduce)');
   });
 
   it('fade nas bordas só quando há item escondido', () => {

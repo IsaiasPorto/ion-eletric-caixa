@@ -25,7 +25,7 @@ Aplicativo web para substituir o caderno de caixa da loja: lançamentos diários
 - Vercel para hospedagem do frontend
 - Vitest para testes
 
-- No celular, navegação, filtros da auditoria, presets dos Relatórios e dias da semana são carrosséis que deslizam devagar sozinhos, pausando ao tocar/focar e respeitando `prefers-reduced-motion`.
+- No celular, navegação, filtros da auditoria, presets dos Relatórios e dias da semana são carrosséis em loop contínuo: deslizam devagar sempre no mesmo sentido e emendam o fim no início sem salto, pausando ao tocar/focar e respeitando `prefers-reduced-motion`.
 
 ## Como rodar localmente
 

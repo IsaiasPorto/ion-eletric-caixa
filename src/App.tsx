@@ -77,7 +77,7 @@ import {
   type ArquivoComprovante,
 } from './lib/comprovante';
 import { ValorBRL, ValorInteiro, ValorPercentual } from './lib/valorAnimado';
-import { useCarrosselAtivo } from './lib/carrossel';
+import { Carrossel } from './lib/Carrossel';
 const Relatorios = lazy(() => import('./Relatorios'));
 import {
   ativarContaDispositivo,
@@ -458,7 +458,6 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   // não colapsa a altura nem perde o estado. A rolagem de cada aba é
   // guardada e restaurada, sem salto para o topo.
   const [visitadas, setVisitadas] = useState<Set<Tela>>(() => new Set<Tela>(['caixa']));
-  const navRef = useCarrosselAtivo<HTMLElement>(tela);
   const rolagemPorTela = useRef<Partial<Record<Tela, number>>>({});
   function trocarTela(nova: Tela) {
     if (nova === tela) return;
@@ -622,13 +621,13 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
       <header className="topo">
         <div className="topo-interno">
           <MarcaLogo compacta />
-          <nav ref={navRef} className="nav-principal carrossel" aria-label="Principal">
+          <Carrossel as="nav" dependencia={tela} className="nav-principal" ariaLabel="Principal">
             <button className={tela === 'caixa' ? 'ativo' : ''} onClick={() => trocarTela('caixa')}>Caixa</button>
             <button className={tela === 'historico' ? 'ativo' : ''} onClick={() => trocarTela('historico')}>Agrupado</button>
             <button className={tela === 'relatorios' ? 'ativo' : ''} onClick={() => trocarTela('relatorios')}>Relatórios</button>
             <button className={tela === 'busca' ? 'ativo' : ''} onClick={() => trocarTela('busca')}>Busca</button>
             <button className={tela === 'configuracoes' ? 'ativo' : ''} onClick={() => trocarTela('configuracoes')}>Configurações</button>
-          </nav>
+          </Carrossel>
           <div className="usuario"><span><strong>{eu.nome}</strong><small>{rotuloPapel(eu.papel)}</small></span><button className="botao secundario pequeno" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button><button className="botao primario pequeno" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo'); }}>Sair</button></div>
         </div>
       </header>
@@ -707,8 +706,7 @@ function SemanaAtual({ data, eu, fechamentos, abrirDia }: { data: string; eu: Eu
   const hoje = hojeBahia();
   const dias = diasSemanaAtual(hoje);
   const fechados = new Set(fechamentos.map((f) => f.data));
-  const semanaRef = useCarrosselAtivo<HTMLElement>(data);
-  return <section ref={semanaRef} className="semana-atual carrossel" aria-label="Dias da semana atual">
+  return <Carrossel as="section" dependencia={data} className="semana-atual" ariaLabel="Dias da semana atual">
     {dias.map((d) => {
       const futuro = d > hoje;
       const bloqueado = futuro;
@@ -716,7 +714,7 @@ function SemanaAtual({ data, eu, fechamentos, abrirDia }: { data: string; eu: Eu
         {diaDaSemanaCurto(d)} {partesData(d).dia}{d === hoje ? ' · hoje' : ''}{fechados.has(d) ? ' 🔒' : ''}
       </button>;
     })}
-  </section>;
+  </Carrossel>;
 }
 
 export function PainelTotais({ totais, atualizando }: { totais: Totais; atualizando?: boolean }) {
