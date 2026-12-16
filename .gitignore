@@ -1,0 +1,43 @@
+# Dependências e build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Ambientes e segredos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+*secret*.json
+
+# Vercel e ferramentas locais
+.vercel/
+.netlify/
+.cache/
+.turbo/
+
+# Logs e arquivos temporários
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Registros locais de sincronização
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
