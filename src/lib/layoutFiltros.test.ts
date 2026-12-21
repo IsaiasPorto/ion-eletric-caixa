@@ -1,4 +1,6 @@
-import cssBruto from '../styles.css?raw';
+import cssParte1 from '../styles.css?raw';
+import cssParte2 from '../styles2.css?raw';
+const cssBruto = cssParte1 + cssParte2;
 import { describe, expect, it } from 'vitest';
 
 describe('filtros sem vazamento do cartão', () => {

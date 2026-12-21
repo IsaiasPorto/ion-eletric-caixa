@@ -1,7 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   FORMAS,
-  VALORES_RAPIDOS_DINHEIRO,
   agruparNos,
   agruparPorPeriodo,
   baixarArquivo,
@@ -77,8 +76,70 @@ import {
   type ArquivoComprovante,
 } from './lib/comprovante';
 import { ValorBRL, ValorInteiro, ValorPercentual } from './lib/valorAnimado';
+import { BANDEIRAS, liquidoDoDesconto, percentualDoDesconto, rotuloBandeira, type Bandeira } from './lib/financeiro';
 import { Carrossel } from './lib/Carrossel';
+import { useRodinhaLivre, useTravarRolagemFundo } from './lib/rolagem';
+
+/** Bandeiras padrão + criadas pela loja em Financeiro > Taxas por bandeira. */
+let bandeirasCache: { valor: Bandeira; rotulo: string }[] | null = null;
+function useBandeiras(): { valor: Bandeira; rotulo: string }[] {
+  const [lista, setLista] = useState(bandeirasCache ?? BANDEIRAS);
+  useEffect(() => {
+    let vivo = true;
+    void supabase.from('config_taxas_bandeiras').select('bandeira,rotulo').then(({ data, error }) => {
+      if (!vivo || error || !data) return;
+      const extras = (data as { bandeira: string; rotulo: string | null }[])
+        .filter((l) => !BANDEIRAS.some((b) => b.valor === l.bandeira))
+        .map((l) => ({ valor: l.bandeira, rotulo: l.rotulo || rotuloBandeira(l.bandeira) }))
+        .sort((a, b) => a.rotulo.localeCompare(b.rotulo, 'pt-BR'));
+      bandeirasCache = [...BANDEIRAS, ...extras];
+      setLista(bandeirasCache);
+    });
+    return () => { vivo = false; };
+  }, []);
+  return lista;
+}
+
+/**
+ * Taxa manual da venda, no próprio lançamento: valor descontado em R$
+ * (padrão do Cartão a cair; o R$ manda e o % equivalente é exibido).
+ * Em branco = taxa da bandeira/geral. Mostra o líquido ao vivo.
+ */
+function CampoTaxaManual({ valorVenda, texto, aoMudar, disabled }: {
+  valorVenda: number | null;
+  texto: string;
+  aoMudar: (t: string) => void;
+  disabled?: boolean;
+}) {
+  const desconto = texto.trim() === '' ? null : parseValor(texto);
+  const valido = desconto !== null && valorVenda !== null && valorVenda > 0
+    && desconto >= 0 && desconto <= valorVenda;
+  const dica = texto.trim() === ''
+    ? 'Em branco usa a taxa da bandeira'
+    : valido
+      ? `${percentualDoDesconto(valorVenda, desconto).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}% · líquido ${formatarBRL(liquidoDoDesconto(valorVenda, desconto))}`
+      : 'Informe de R$ 0 até o valor da venda';
+  return (
+    <label className="campo-taxa-manual">
+      <span>Taxa manual (R$ descontado)</span>
+      <input inputMode="decimal" autoComplete="off" placeholder="Opcional"
+        value={texto} disabled={disabled} onChange={(e) => aoMudar(e.target.value)} />
+      <small className="nota-taxa-manual">{dica}</small>
+    </label>
+  );
+}
+
+/** Valida o texto da taxa manual; retorna desconto em R$ ou null (padrão). */
+function descontoManual(texto: string, valorVenda: number): number | null | 'invalido' {
+  if (texto.trim() === '') return null;
+  const desconto = parseValor(texto);
+  if (desconto === null || desconto < 0 || desconto > valorVenda) return 'invalido';
+  return desconto;
+}
+
 const Relatorios = lazy(() => import('./Relatorios'));
+const Financeiro = lazy(() => import('./Financeiro').then((m) => ({ default: m.Financeiro })));
+const Materiais = lazy(() => import('./Materiais').then((m) => ({ default: m.Materiais })));
 import {
   ativarContaDispositivo,
   contaDispositivoAtiva,
@@ -110,9 +171,27 @@ import {
   type RegistroAuditoria,
 } from './lib/auditoria';
 
-import { Busca, Configuracoes, HistoricoAgrupado } from './HistoricoBuscaConfig';
+import { HORARIO_TURNO_TEXTO, proximaAberturaTurno, turnoFuncionarioAberto } from './lib/turno';
+import { primeiroErro, tentarCarregar } from './lib/carregamento';
+import { Configuracoes } from './HistoricoBuscaConfig';
+import { PainelCaixaFisico, SeletorDenominacoes } from './CaixaFisico';
+import { AreaAdministrador } from './AreaAdministrador';
+import { contarBoletosAtrasados } from './lib/boletos';
+import { CartaoMeta, PainelTotais, SemanaAtual } from './Painel';
+export { PainelTotais } from './Painel';
+import {
+  atualizarLancamentoRemovendoDinheiro,
+  carregarSaldoCaixaFisico,
+  contagemVazia,
+  erroEstoqueGaveta,
+  resumirContagem,
+  salvarLancamentoDinheiro,
+  totalCentavos,
+  type Contagem,
+  type SaldoCaixaFisico,
+} from './lib/caixaFisico';
 type Modo = 'dia' | 'mes' | 'ano';
-type Tela = 'caixa' | 'historico' | 'relatorios' | 'busca' | 'configuracoes';
+type Tela = 'caixa' | 'materiais' | 'relatorios' | 'financeiro' | 'configuracoes' | 'administrador';
 
 export const rotuloPapel = (p: Papel | null) => (p === 'admin' ? 'Administrador' : p === 'funcionario' ? 'Funcionário' : 'Aguardando liberação');
 
@@ -156,7 +235,7 @@ function periodoDoModo(modo: Modo, data: string): { inicio: string; fim: string;
 function mensagemAuth(e: unknown): string {
   const m = e instanceof Error ? e.message : '';
   if (/invalid login/i.test(m)) return 'E-mail ou senha incorretos.';
-  if (/not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link enviado antes de entrar.';
+  if (/not confirmed/i.test(m)) return 'Sua conta ainda está aguardando a liberação do administrador. Tente entrar novamente em alguns minutos.';
   if (/already registered|already exists/i.test(m)) return 'Este e-mail já tem conta. Use Entrar ou recupere a senha.';
   if (/password/i.test(m) && /least|short|weak/i.test(m)) return 'A senha precisa ter pelo menos 8 caracteres.';
   if (/rate limit|too many/i.test(m)) return 'Muitas tentativas. Aguarde alguns minutos e tente de novo.';
@@ -181,6 +260,8 @@ async function sairParaTelaInicial(bloquearAparelho = false) {
 }
 
 export default function App() {
+  // Rodinha sobre campo number/data focado volta a rolar a página.
+  useRodinhaLivre();
   const [carregandoSessao, setCarregandoSessao] = useState(true);
   const [eu, setEu] = useState<Eu | null>(null);
   const [erroSessao, setErroSessao] = useState<string | null>(null);
@@ -188,6 +269,31 @@ export default function App() {
     () => window.location.pathname.includes('redefinir-senha') || window.location.hash.includes('type=recovery'),
   );
   const [toast, setToast] = useState<{ texto: string; erro?: boolean } | null>(null);
+  // Relógio do turno: vale a hora do SERVIDOR (America/Bahia), nunca a do
+  // aparelho, para ninguém furar mudando o relógio do celular/PC. Busca a
+  // hora oficial, avança pelo tempo decorrido e reconfere a cada minuto.
+  // Sem hora do servidor, funcionário não entra (fecha por segurança);
+  // administrador nunca é barrado.
+  const [baseServidor, setBaseServidor] = useState<{ epoch: number; mono: number } | null>(null);
+  const [, setRelogioTurno] = useState(0);
+  useEffect(() => {
+    let ativo = true;
+    const buscar = async () => {
+      const { data, error } = await supabase.rpc('agora_servidor');
+      if (!ativo || error || !data) return;
+      const epoch = Date.parse(String(data));
+      if (Number.isFinite(epoch)) setBaseServidor({ epoch, mono: performance.now() });
+    };
+    void buscar();
+    const idBusca = window.setInterval(() => void buscar(), 60000);
+    const idTick = window.setInterval(() => setRelogioTurno((n) => n + 1), 10000);
+    const aoFocar = () => void buscar();
+    window.addEventListener('focus', aoFocar);
+    return () => { ativo = false; window.clearInterval(idBusca); window.clearInterval(idTick); window.removeEventListener('focus', aoFocar); };
+  }, []);
+  const agoraServidor = baseServidor
+    ? new Date(baseServidor.epoch + (performance.now() - baseServidor.mono))
+    : null;
 
   const toastTimer = useRef<number | undefined>(undefined);
   const avisar = useCallback((texto: string, erro = false) => {
@@ -231,6 +337,9 @@ export default function App() {
   if (recuperandoSenha) return <><RedefinirSenha avisar={avisar} concluir={() => { setRecuperandoSenha(false); window.history.replaceState({}, '', '/'); void recarregarEu(); }} /><Toast toast={toast} /></>;
   if (!eu) return <>{erroSessao && <div className="aviso erro" role="alert" style={{ margin: 16 }}>{erroSessao} <button onClick={() => void recarregarEu()}>Tentar de novo</button></div>}<Auth avisar={avisar} /><Toast toast={toast} /></>;
   if (!eu.papel) return <><Aguardando eu={eu} recarregar={recarregarEu} avisar={avisar} /><Toast toast={toast} /></>;
+  if (eu.papel === 'funcionario' && (!agoraServidor || !turnoFuncionarioAberto(agoraServidor))) {
+    return <><ForaDoHorario eu={eu} agoraServidor={agoraServidor} /><Toast toast={toast} /></>;
+  }
   return <><AreaLogada eu={eu} recarregarEu={recarregarEu} avisar={avisar} /><Toast toast={toast} /></>;
 }
 
@@ -241,7 +350,7 @@ function Toast({ toast }: { toast: { texto: string; erro?: boolean } | null }) {
 
 function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
   const [emailLembrado, setEmailLembrado] = useState<string | null>(() => lerEmailLembrado());
-  const [modo, setModo] = useState<'solicitar' | 'entrar' | 'recuperar'>(
+  const [modo, setModo] = useState<'solicitar' | 'entrar' | 'criar' | 'recuperar'>(
     () => (lerEmailLembrado() ? 'entrar' : 'solicitar'),
   );
   const [usarOutroEmail, setUsarOutroEmail] = useState(false);
@@ -274,9 +383,32 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
     if (pendente) return;
     const emailLimpo = (mostrarBonequinho ? emailLembrado : email).trim().toLowerCase();
     if (!emailValido(emailLimpo)) return avisar('Informe um e-mail válido.', true);
+    if (modo === 'criar' && !nome.trim()) return avisar('Informe seu nome.', true);
     if (modo !== 'recuperar' && senha.length < 8) return avisar('A senha precisa ter pelo menos 8 caracteres.', true);
     setPendente(true); setAviso(null);
     try {
+      if (modo === 'criar') {
+        // Sem confirmação por link: a conta nasce aguardando a aprovação
+        // do administrador, que libera em Configurações → Contas com e-mail.
+        desativarContaDispositivo();
+        const { data, error } = await supabase.auth.signUp({
+          email: emailLimpo,
+          password: senha,
+          options: { data: { nome: nome.trim() } },
+        });
+        if (error) throw error;
+        lembrarEmail(emailLimpo);
+        if (!data.session) {
+          const login = await supabase.auth.signInWithPassword({ email: emailLimpo, password: senha });
+          if (login.error) {
+            setAviso('Conta criada. Agora é só aguardar o administrador aprovar seu acesso; depois, entre com seu e-mail e senha.');
+            setModo('entrar');
+            return;
+          }
+        }
+        window.location.replace('/');
+        return;
+      }
       if (modo === 'recuperar') {
         const { error } = await supabase.auth.resetPasswordForEmail(emailLimpo, {
           redirectTo: `${window.location.origin}/redefinir-senha`,
@@ -329,6 +461,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
           </form>
         ) : (
           <form onSubmit={enviar} noValidate className="formulario">
+            {modo === 'criar' && <label>Seu nome<input autoComplete="name" maxLength={80} value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Nome de quem vai usar a conta" /></label>}
             {mostrarBonequinho ? (
               <div className="conta-lembrada">
                 <AvatarPessoa rotulo={emailLembrado} />
@@ -339,7 +472,8 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
               <label>E-mail<input type="email" autoComplete="email" maxLength={255} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@exemplo.com" /></label>
             )}
             {modo !== 'recuperar' && <label>Senha<input type="password" autoComplete="current-password" value={senha} onChange={(e) => setSenha(e.target.value)} placeholder="Mínimo de 8 caracteres" autoFocus={mostrarBonequinho} /></label>}
-            <button className="botao primario grande" disabled={pendente}>{pendente ? 'Aguarde…' : modo === 'recuperar' ? 'Enviar link de recuperação' : 'Entrar'}</button>
+            <button className="botao primario grande" disabled={pendente}>{pendente ? 'Aguarde…' : modo === 'recuperar' ? 'Enviar link de recuperação' : modo === 'criar' ? 'Criar conta e aguardar aprovação' : 'Entrar'}</button>
+            {modo === 'criar' && <p className="nota">Sem link de confirmação: depois de criar a conta, o administrador aprova seu acesso e você entra normalmente.</p>}
             {mostrarBonequinho && (
               <button type="button" className="botao fantasma" onClick={trocarDeConta}>Usar outro e-mail</button>
             )}
@@ -347,7 +481,10 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
         )}
         <div className="auth-links">
           {modo !== 'solicitar' && <button type="button" onClick={() => setModo('solicitar')}>Solicitar acesso sem PIN</button>}
-          {modo === 'solicitar' && <button type="button" onClick={() => setModo('entrar')}>Já tenho conta antiga com e-mail</button>}
+          {modo === 'solicitar' && <button type="button" onClick={() => setModo('entrar')}>Já tenho conta com e-mail</button>}
+          {modo === 'solicitar' && <button type="button" onClick={() => setModo('criar')}>Criar conta com e-mail</button>}
+          {modo === 'entrar' && <button type="button" onClick={() => setModo('criar')}>Criar conta com e-mail</button>}
+          {modo === 'criar' && <button type="button" onClick={() => setModo('entrar')}>Já tenho conta com e-mail</button>}
           {modo === 'entrar' && <button type="button" onClick={() => { setModo('recuperar'); if (emailLembrado && !email) setEmail(emailLembrado); }}>Esqueci minha senha</button>}
           {modo === 'recuperar' && <button type="button" onClick={() => setModo('entrar')}>Voltar para entrar</button>}
         </div>
@@ -374,6 +511,35 @@ function RedefinirSenha({ avisar, concluir }: { avisar: (t: string, erro?: boole
     concluir();
   }
   return <main className="auth-fundo"><section className="auth-cartao"><MarcaLogo /><h1>Nova senha</h1><p className="subtitulo">Defina uma nova senha para entrar no Ion Eletric.</p><form className="formulario" onSubmit={enviar}><label>Nova senha<input type="password" autoComplete="new-password" maxLength={72} value={senha} onChange={(e) => setSenha(e.target.value)} /></label><label>Confirmar senha<input type="password" autoComplete="new-password" maxLength={72} value={confirmacao} onChange={(e) => setConfirmacao(e.target.value)} /></label><button className="botao primario grande" disabled={pendente}>{pendente ? 'Salvando…' : 'Salvar nova senha'}</button></form><div className="auth-links"><button type="button" onClick={() => void sairParaTelaInicial()}>Voltar para entrar</button></div></section></main>;
+}
+
+function ForaDoHorario({ eu, agoraServidor }: { eu: Eu; agoraServidor: Date | null }) {
+  const horaServidor = agoraServidor
+    ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Bahia', weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(agoraServidor)
+    : null;
+  return (
+    <main className="auth-fundo">
+      <section className="auth-cartao">
+        <MarcaLogo />
+        <h1>Fora do horário de acesso</h1>
+        <p className="subtitulo">
+          Olá, {eu.nome}. O acesso de funcionário ao caixa é de {HORARIO_TURNO_TEXTO},
+          horário da Bahia. Agora o sistema está fechado para funcionário e nenhum
+          dado da loja fica visível.
+        </p>
+        <p className="nota">
+          {horaServidor
+            ? <>Horário do servidor agora: <strong>{horaServidor}</strong> (Bahia). O acesso abre {proximaAberturaTurno(agoraServidor ?? undefined)} e esta tela entra sozinha.</>
+            : 'Conferindo o horário do servidor…'}
+          {' '}O administrador pode acessar a qualquer hora.
+        </p>
+        <div className="auth-links">
+          <button type="button" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button>
+          <button type="button" onClick={() => void sairParaTelaInicial()}>Sair</button>
+        </div>
+      </section>
+    </main>
+  );
 }
 
 function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Promise<void>; avisar: (t: string, erro?: boolean) => void }) {
@@ -412,18 +578,18 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
   const statusAparelho = estado?.status ?? eu.statusDispositivo;
   const recusado = statusAparelho === 'recusado' || statusAparelho === 'revogado' || statusAparelho === 'expirado';
   const autorizacaoVencida = statusAparelho === 'expirado' && Boolean(estado?.sessaoExpiraEm ?? eu.sessaoExpiraEm);
-  // Revogado (aparelho) ou conta de e-mail sem liberação: tela travada.
-  // Nenhuma navegação nem ação do caixa; só Sair ou Trocar de usuário.
-  // Os dados já carregados somem porque a área logada é desmontada.
-  const bloqueado = eu.existeAdmin && (eu.tipoAcesso === 'email'
-    || statusAparelho === 'revogado' || statusAparelho === 'recusado');
+  // Aparelho revogado/recusado: tela travada, só Sair ou Trocar de usuário.
+  // Conta de e-mail sem papel está aguardando a aprovação do administrador
+  // (sem link de confirmação); também não vê nada do caixa até ser liberada.
+  const bloqueado = eu.existeAdmin && eu.tipoAcesso === 'dispositivo'
+    && (statusAparelho === 'revogado' || statusAparelho === 'recusado');
   if (bloqueado) {
     return (
       <main className="centro"><section className="cartao estreito">
         <MarcaLogo />
         <p className="sobretitulo">Olá, {eu.nome}</p>
         <h1>Acesso revogado</h1>
-        <p>Seu acesso ao caixa foi revogado{eu.tipoAcesso === 'email' ? ' ou ainda não foi liberado' : ''} pelo administrador. Você não pode ver nem alterar lançamentos, relatórios ou configurações. Fale com o administrador se isso foi um engano.</p>
+        <p>Seu acesso ao caixa foi revogado pelo administrador. Você não pode ver nem alterar lançamentos, relatórios ou configurações. Fale com o administrador se isso foi um engano.</p>
         <div className="acoes">
           <button className="botao secundario" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button>
           <button className="botao primario" onClick={() => void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo')}>Sair</button>
@@ -438,6 +604,7 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
       {autorizacaoVencida ? <><h1>Autorização vencida</h1><p>O acesso sem PIN deste aparelho vale por 1 mês e venceu{estado?.sessaoExpiraEm ? <> em <strong>{formatarDataHora(estado.sessaoExpiraEm)}</strong></> : ''}. Solicite de novo abaixo e peça ao administrador para aprovar outra vez.</p><button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar nova autorização'}</button></>
       : recusado ? <><h1>Acesso não liberado</h1><p>Esta solicitação foi {statusAparelho === 'expirado' ? 'expirada' : statusAparelho}. Fale com o administrador ou solicite novamente neste aparelho.</p>{statusAparelho === 'expirado' && <button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar novamente'}</button>}</>
       : !eu.existeAdmin ? <><h1>Configuração inicial</h1><p>Esta loja ainda não tem administrador. O chefe deve confirmar abaixo para assumir a administração. Depois disso, novos aparelhos dependerão da aprovação dele.</p><button className="botao primario" disabled={pendente} onClick={() => void virarAdmin()}>{pendente ? 'Aguarde…' : 'Sou o chefe — tornar-me administrador'}</button></>
+      : eu.tipoAcesso === 'email' ? <><h1>Aguardando aprovação</h1><p>Sua conta foi criada e está aguardando o administrador aprovar seu acesso em <strong>Configurações → Contas com e-mail</strong>. Não precisa confirmar nenhum link. Esta tela atualiza sozinha quando ele aprovar.</p></>
       : <><h1>Aguardando aprovação</h1><p>Peça ao administrador para aprovar este aparelho em <strong>Configurações → Solicitações de acesso</strong>. A aprovação vale por 1 mês. Esta tela atualiza sozinha.</p>
         {estado?.codigoConferencia && <p className="aviso sucesso">Código de conferência deste aparelho: <strong>{estado.codigoConferencia}</strong><br /><small>Mostre ao chefe para ele confirmar que está aprovando a pessoa certa.</small></p>}
         {estado?.expiraEm && <p className="nota">Solicitação válida até {formatarDataHora(estado.expiraEm)}.</p>}</>}
@@ -454,22 +621,32 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
 
 function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => Promise<void>; avisar: (t: string, erro?: boolean) => void }) {
   const [tela, setTela] = useState<Tela>('caixa');
-  // Abas já visitadas continuam montadas (escondidas): voltar não recarrega,
-  // não colapsa a altura nem perde o estado. A rolagem de cada aba é
-  // guardada e restaurada, sem salto para o topo.
+  const [visaoCaixa, setVisaoCaixa] = useState<'lancamentos' | 'fisico'>('lancamentos');
+  const [modo, setModo] = useState<Modo>('dia');
+  const [data, setData] = useState(hojeBahia());
+  // Saiu da aba e voltou, ela reabre no topo e na seção inicial
+  // (pedido de 2026-12-18, contrário à restauração de rolagem de
+  // 2026-12-16): a chave de cada aba muda a cada entrada, remontando o
+  // conteúdo no estado inicial (Materiais em Fios e cabos, Relatórios
+  // no Resumo, etc.) e a página volta para cima. Atualização
+  // automática/polling dentro da aba não mexe em nada disso: a chave
+  // só muda em trocarTela.
   const [visitadas, setVisitadas] = useState<Set<Tela>>(() => new Set<Tela>(['caixa']));
-  const rolagemPorTela = useRef<Partial<Record<Tela, number>>>({});
+  const [ativacoes, setAtivacoes] = useState<Partial<Record<Tela, number>>>({});
   function trocarTela(nova: Tela) {
     if (nova === tela) return;
-    rolagemPorTela.current[tela] = window.scrollY;
     setVisitadas((atual) => new Set(atual).add(nova));
+    setAtivacoes((atual) => ({ ...atual, [nova]: (atual[nova] ?? 0) + 1 }));
+    if (nova === 'caixa') {
+      setVisaoCaixa('lancamentos');
+      setModo('dia');
+      setData(hojeBahia());
+    }
     setTela(nova);
   }
   useLayoutEffect(() => {
-    window.scrollTo({ top: rolagemPorTela.current[tela] ?? 0, behavior: 'instant' as ScrollBehavior });
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, [tela]);
-  const [modo, setModo] = useState<Modo>('dia');
-  const [data, setData] = useState(hojeBahia());
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [pessoas, setPessoas] = useState<Pessoa[]>([]);
   const [linhasDia, setLinhasDia] = useState<Lancamento[]>([]);
@@ -485,6 +662,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   const [atualizadoEm, setAtualizadoEm] = useState<Date | null>(null);
   const [totalDia, setTotalDia] = useState(0);
   const [exportando, setExportando] = useState(false);
+  const [boletosAtrasados, setBoletosAtrasados] = useState(0);
   const seqCarga = useRef(0);
   const periodo = useMemo(() => periodoDoModo(modo, data), [modo, data]);
   const ano = partesData(data).ano;
@@ -493,27 +671,43 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   const nomeCategoria = useCallback((id: string) => categorias.find((c) => c.id === id)?.nome ?? '—', [categorias]);
   const nomePessoa = useCallback((id: string | null) => (id ? pessoas.find((p) => p.id === id)?.nome ?? 'Usuário removido' : '—'), [pessoas]);
 
+  // Cadastros são secundários: se falharem, o Caixa continua com o que já
+  // estava na tela e o erro vira aviso, sem bloquear lançamentos/totais.
   const carregarCadastros = useCallback(async (seq: number) => {
-    const [cats, pes] = await Promise.all([listarCategorias(), listarPessoas()]);
-    if (seq !== seqCarga.current) return;
-    setCategorias(cats); setPessoas(pes);
+    const [cats, pes] = await Promise.all([
+      tentarCarregar(listarCategorias()),
+      tentarCarregar(listarPessoas()),
+    ]);
+    if (seq !== seqCarga.current) return null;
+    if (cats.valor) setCategorias(cats.valor);
+    if (pes.valor) setPessoas(pes.valor);
+    return primeiroErro(cats, pes);
   }, []);
 
   const carregarPeriodo = useCallback(async (seq: number) => {
     const filtros: Filtros = { inicio: periodo.inicio, fim: periodo.fim };
+    // Essencial: totais e lançamentos do dia. Secundário: fechamentos,
+    // metas e valores anteriores — falha neles não derruba o Caixa
+    // (foi o que aconteceu em 2026-12-17 com aparelho aprovado).
     const [resumoTotal, resumoGrupo, fechs, mets, anteriores, dia] = await Promise.all([
-      resumo(filtros, 'total'),
-      modo === 'dia' ? Promise.resolve([]) : resumo(filtros, modo === 'mes' ? 'dia' : 'mes'),
-      listarFechamentos(periodo.inicio, periodo.fim),
-      listarMetas(ano),
-      listarVendasAnteriores(ano),
-      modo === 'dia' ? buscarLancamentos(filtros, 1, 1000) : Promise.resolve({ linhas: [] as Lancamento[], total: 0 }),
+      tentarCarregar(resumo(filtros, 'total')),
+      tentarCarregar(modo === 'dia' ? Promise.resolve([]) : resumo(filtros, modo === 'mes' ? 'dia' : 'mes')),
+      tentarCarregar(listarFechamentos(periodo.inicio, periodo.fim)),
+      tentarCarregar(listarMetas(ano)),
+      tentarCarregar(listarVendasAnteriores(ano)),
+      tentarCarregar(modo === 'dia' ? buscarLancamentos(filtros, 1, 1000) : Promise.resolve({ linhas: [] as Lancamento[], total: 0 })),
     ]);
-    if (seq !== seqCarga.current) return;
-    setTotais(somar(resumoTotal));
-    setPorPeriodo(agruparPorPeriodo(resumoGrupo));
-    setFechamentos(fechs); setMetas(mets); setVendasAnteriores(anteriores); setLinhasDia(dia.linhas); setTotalDia(dia.total);
+    if (seq !== seqCarga.current) return null;
+    const erroEssencial = primeiroErro(resumoTotal, dia);
+    if (erroEssencial) throw erroEssencial;
+    if (resumoTotal.valor) setTotais(somar(resumoTotal.valor));
+    if (resumoGrupo.valor) setPorPeriodo(agruparPorPeriodo(resumoGrupo.valor));
+    if (fechs.valor) setFechamentos(fechs.valor);
+    if (mets.valor) setMetas(mets.valor);
+    if (anteriores.valor) setVendasAnteriores(anteriores.valor);
+    if (dia.valor) { setLinhasDia(dia.valor.linhas); setTotalDia(dia.valor.total); }
     setAtualizadoEm(new Date());
+    return primeiroErro(resumoGrupo, fechs, mets, anteriores);
   }, [ano, modo, periodo.fim, periodo.inicio]);
 
   const recarregarTudo = useCallback(async (mostrarCarga = false, silencioso = false) => {
@@ -525,8 +719,12 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
     const seq = ++seqCarga.current;
     try {
       setErro(null);
-      await Promise.all([carregarCadastros(seq), carregarPeriodo(seq)]);
-      if (seq === seqCarga.current) jaCarregouRef.current = true;
+      const [erroCadastros, erroPeriodo] = await Promise.all([carregarCadastros(seq), carregarPeriodo(seq)]);
+      if (seq === seqCarga.current) {
+        jaCarregouRef.current = true;
+        const aviso = erroPeriodo ?? erroCadastros;
+        if (aviso) setErro(`Parte das informações não carregou: ${traduzirErro(aviso)}`);
+      }
     }
     catch (e) { if (seq === seqCarga.current) setErro(traduzirErro(e)); }
     finally { if (seq === seqCarga.current) { setCarregando(false); setAtualizando(false); } }
@@ -540,6 +738,34 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
     void registrarLoginUmaVez(`${eu.tipoAcesso}:${eu.id}`);
     if (eu.tipoAcesso === 'email' && eu.email) lembrarEmail(eu.email);
   }, [eu.id, eu.tipoAcesso, eu.email]);
+
+  // Bolinha de aviso na aba da Área do Administrador: só a conta máxima
+  // consulta os boletos; atualiza por realtime e conferência periódica,
+  // sem precisar abrir a área.
+  useEffect(() => {
+    if (!eu.adminMaximo) { setBoletosAtrasados(0); return; }
+    let ativo = true;
+    const conferir = () => {
+      contarBoletosAtrasados()
+        .then((qtd) => { if (ativo) setBoletosAtrasados(qtd); })
+        .catch(() => { /* aviso opcional: mantém o último número */ });
+    };
+    conferir();
+    const canal = supabase.channel(`boletos-aviso-${Math.random().toString(36).slice(2)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'boletos' }, conferir)
+      .subscribe();
+    const intervalo = window.setInterval(() => {
+      if (document.visibilityState === 'visible') conferir();
+    }, 60000);
+    const aoFocar = () => conferir();
+    window.addEventListener('focus', aoFocar);
+    return () => {
+      ativo = false;
+      window.clearInterval(intervalo);
+      window.removeEventListener('focus', aoFocar);
+      void supabase.removeChannel(canal);
+    };
+  }, [eu.adminMaximo, eu.id]);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -623,12 +849,20 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
           <MarcaLogo compacta />
           <Carrossel as="nav" dependencia={tela} className="nav-principal" ariaLabel="Principal">
             <button className={tela === 'caixa' ? 'ativo' : ''} onClick={() => trocarTela('caixa')}>Caixa</button>
-            <button className={tela === 'historico' ? 'ativo' : ''} onClick={() => trocarTela('historico')}>Agrupado</button>
-            <button className={tela === 'relatorios' ? 'ativo' : ''} onClick={() => trocarTela('relatorios')}>Relatórios</button>
-            <button className={tela === 'busca' ? 'ativo' : ''} onClick={() => trocarTela('busca')}>Busca</button>
+            <button className={tela === 'materiais' ? 'ativo' : ''} onClick={() => trocarTela('materiais')}>Materiais</button>
+            {eu.papel === 'admin' && <button className={tela === 'relatorios' ? 'ativo' : ''} onClick={() => trocarTela('relatorios')}>Relatórios</button>}
+            {eu.papel === 'admin' && <button className={tela === 'financeiro' ? 'ativo' : ''} onClick={() => trocarTela('financeiro')}>Financeiro</button>}
             <button className={tela === 'configuracoes' ? 'ativo' : ''} onClick={() => trocarTela('configuracoes')}>Configurações</button>
+            {eu.adminMaximo && (
+              <button className={`nav-admin${tela === 'administrador' ? ' ativo' : ''}`}
+                aria-label={boletosAtrasados > 0 ? `Área do Administrador, ${boletosAtrasados} boleto${boletosAtrasados === 1 ? '' : 's'} atrasado${boletosAtrasados === 1 ? '' : 's'}` : 'Área do Administrador'}
+                onClick={() => trocarTela('administrador')}>
+                Área do Administrador
+                {boletosAtrasados > 0 && <span className="nav-admin-badge" aria-hidden="true">{boletosAtrasados > 99 ? '99+' : boletosAtrasados}</span>}
+              </button>
+            )}
           </Carrossel>
-          <div className="usuario"><span><strong>{eu.nome}</strong><small>{rotuloPapel(eu.papel)}</small></span><button className="botao secundario pequeno" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button><button className="botao primario pequeno" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo'); }}>Sair</button></div>
+          <div className="usuario"><span><strong>{eu.nome}</strong><small>{eu.adminMaximo ? 'Administrador máximo' : rotuloPapel(eu.papel)}</small></span><button className="botao secundario pequeno" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button><button className="botao primario pequeno" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo'); }}>Sair</button></div>
         </div>
       </header>
 
@@ -645,11 +879,25 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
             </div>
           ) : null;
         })()}
-        {visitadas.has('historico') && <div className="tela" hidden={tela !== 'historico'}><HistoricoAgrupado categorias={categorias} pessoas={pessoas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} avisar={avisar} recarregar={() => recarregarTudo(false)} /></div>}
-        {visitadas.has('relatorios') && <div className="tela" hidden={tela !== 'relatorios'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando relatórios" />}><Relatorios categorias={categorias} pessoas={pessoas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} avisar={avisar} /></Suspense></div>}
-        {visitadas.has('busca') && <div className="tela" hidden={tela !== 'busca'}><Busca categorias={categorias} pessoas={pessoas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} avisar={avisar} recarregar={() => recarregarTudo(false)} /></div>}
-        {visitadas.has('configuracoes') && <div className="tela" hidden={tela !== 'configuracoes'}><Configuracoes eu={eu} categorias={categorias} pessoas={pessoas} metas={metas} vendasAnteriores={vendasAnteriores} ano={ano} mes={mes} avisar={avisar} recarregar={() => recarregarTudo(false)} recarregarEu={recarregarEu} /></div>}
+        {visitadas.has('materiais') && <div className="tela" hidden={tela !== 'materiais'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando materiais" />}><Materiais key={`materiais-${ativacoes.materiais ?? 0}`} avisar={avisar} /></Suspense></div>}
+        {visitadas.has('relatorios') && <div className="tela" hidden={tela !== 'relatorios'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando relatórios" />}><Relatorios key={`relatorios-${ativacoes.relatorios ?? 0}`} categorias={categorias} pessoas={pessoas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} avisar={avisar} recarregar={() => recarregarTudo(false)} /></Suspense></div>}
+        {eu.papel === 'admin' && visitadas.has('financeiro') && <div className="tela" hidden={tela !== 'financeiro'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando financeiro" />}><Financeiro key={`financeiro-${ativacoes.financeiro ?? 0}`} eu={eu} hoje={hojeBahia()} avisar={avisar} /></Suspense></div>}
+        {visitadas.has('configuracoes') && <div className="tela" hidden={tela !== 'configuracoes'}><Configuracoes key={`configuracoes-${ativacoes.configuracoes ?? 0}`} eu={eu} categorias={categorias} pessoas={pessoas} metas={metas} vendasAnteriores={vendasAnteriores} ano={ano} mes={mes} avisar={avisar} recarregar={() => recarregarTudo(false)} recarregarEu={recarregarEu} /></div>}
+        {eu.adminMaximo && visitadas.has('administrador') && <div className="tela" hidden={tela !== 'administrador'}><AreaAdministrador key={`administrador-${ativacoes.administrador ?? 0}`} avisar={avisar} abrirRelatorios={() => trocarTela('relatorios')} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} /></div>}
         <div className="tela" hidden={tela !== 'caixa'}>
+          <div className="segmentado subabas-caixa" role="tablist" aria-label="Caixa ou Caixa físico" data-visao={visaoCaixa}>
+            <span className="subabas-capsula" aria-hidden="true" />
+            <button type="button" role="tab" aria-selected={visaoCaixa === 'lancamentos'}
+              className={visaoCaixa === 'lancamentos' ? 'ativo' : ''}
+              onClick={() => setVisaoCaixa('lancamentos')}>Caixa</button>
+            {eu.papel === 'admin' && <button type="button" role="tab" aria-selected={visaoCaixa === 'fisico'}
+              className={visaoCaixa === 'fisico' ? 'ativo' : ''}
+              onClick={() => setVisaoCaixa('fisico')}>Caixa físico</button>}
+          </div>
+          <div key={visaoCaixa} className="subaba-conteudo">
+          {visaoCaixa === 'fisico' && eu.papel === 'admin' ? (
+            <PainelCaixaFisico eu={eu} avisar={avisar} />
+          ) : (
           <>
             <section className="cabecalho-periodo cabecalho-centrado cabecalho-visao">
               <div>
@@ -672,13 +920,13 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
 
             {modo === 'dia' && <><SemanaAtual data={data} eu={eu} fechamentos={fechamentos} abrirDia={setData} /><NovoLancamento euId={eu.id} data={data} categorias={categorias.filter((c) => c.ativa)} bloqueado={(Boolean(fechamentoDia) && eu.papel !== 'admin') || !podeLancarNaData(data, eu.papel)} fechado={Boolean(fechamentoDia)} futuro={dataFutura(data)} foraDaSemana={!podeLancarNaData(data, eu.papel)} avisar={avisar} recarregar={() => recarregarTudo(false)} /></>}
             <PainelTotais totais={totais} atualizando={atualizando} />
-            {modo !== 'dia' && <CartaoMeta titulo={modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual?.valor} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
+            {modo !== 'dia' && eu.papel === 'admin' && <CartaoMeta titulo={modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual?.valor} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
 
             <section className="barra-acoes cartao">
               <div><strong>Resumo e backup</strong><span>Exporte para Excel/CSV e guarde no SharePoint.</span></div>
               <div className="acoes">
                 <button className="botao secundario" onClick={() => void copiarResumo()}>Copiar resumo</button>
-                <button className="botao secundario" disabled={exportando} onClick={() => void exportarPeriodo()}>{exportando ? 'Exportando…' : 'Exportar CSV'}</button>
+                {eu.papel === 'admin' && <button className="botao secundario" disabled={exportando} onClick={() => void exportarPeriodo()}>{exportando ? 'Exportando…' : 'Exportar planilha'}</button>}
                 {modo === 'dia' && eu.papel === 'admin' && <FechamentoDia euId={eu.id} data={data} fechamento={fechamentoDia} totais={totais} titulo={periodo.titulo} avisar={avisar} recarregar={() => recarregarTudo(false)} />}
               </div>
             </section>
@@ -686,7 +934,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
             {carregando ? <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Carregando lançamentos" /> : (
             <div key={`${modo}-${data}`} className={`troca-conteudo${atualizando ? ' conteudo-atualizando' : ''}`} aria-busy={atualizando}>
             {modo === 'dia' ? (
-              <>{totalDia > linhasDia.length && <p className="aviso" role="status">Mostrando {linhasDia.length} de {totalDia} lançamentos deste dia. Use a Busca para ver todos; os totais acima já consideram todos.</p>}<ListaLancamentos linhas={linhasDia} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} diasFechados={new Set(fechamentoDia ? [data] : [])} categorias={categorias} avisar={avisar} recarregar={() => recarregarTudo(false)} vazio="Nenhum lançamento neste dia. Use a linha de lançamento acima para registrar o primeiro." /></>
+              <>{totalDia > linhasDia.length && <p className="aviso" role="status">Mostrando {linhasDia.length} de {totalDia} lançamentos deste dia. Use Relatórios → Busca para ver todos; os totais acima já consideram todos.</p>}<ListaLancamentos linhas={linhasDia} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} diasFechados={new Set(fechamentoDia ? [data] : [])} categorias={categorias} avisar={avisar} recarregar={() => recarregarTudo(false)} vazio="Nenhum lançamento neste dia. Use a linha de lançamento acima para registrar o primeiro." /></>
             ) : modo === 'mes' ? (
               <VisaoMes data={data} porPeriodo={porPeriodo} fechamentos={fechamentos} valoresAnteriores={valoresAnterioresAtual} abrirDia={(d) => { if (dataFutura(d)) return; setData(d); setModo('dia'); }} />
             ) : (
@@ -695,66 +943,14 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
             </div>
             )}
           </>
+          )}
+          </div>
         </div>
       </main>
       <footer><img className="footer-logo" src="/ion-electric-logo.webp" alt="Íon Electric" width={780} height={218} loading="lazy" decoding="async" /><span>Dados salvos em banco na nuvem · Exportação CSV para backup no SharePoint/Excel</span></footer>
     </div>
   );
 }
-
-function SemanaAtual({ data, eu, fechamentos, abrirDia }: { data: string; eu: Eu; fechamentos: Fechamento[]; abrirDia: (d: string) => void }) {
-  const hoje = hojeBahia();
-  const dias = diasSemanaAtual(hoje);
-  const fechados = new Set(fechamentos.map((f) => f.data));
-  return <Carrossel as="section" dependencia={data} className="semana-atual" ariaLabel="Dias da semana atual">
-    {dias.map((d) => {
-      const futuro = d > hoje;
-      const bloqueado = futuro;
-      return <button key={d} type="button" disabled={bloqueado} className={`${d === data ? 'ativo' : ''}${futuro ? ' futuro' : ''}`.trim()} onClick={() => abrirDia(d)} title={futuro ? `${formatarData(d)} · dia futuro, ainda não chegou` : formatarData(d)} aria-label={futuro ? `${formatarData(d)}, dia futuro bloqueado` : formatarData(d)}>
-        {diaDaSemanaCurto(d)} {partesData(d).dia}{d === hoje ? ' · hoje' : ''}{fechados.has(d) ? ' 🔒' : ''}
-      </button>;
-    })}
-  </Carrossel>;
-}
-
-export function PainelTotais({ totais, atualizando }: { totais: Totais; atualizando?: boolean }) {
-  const cartoes = [
-    { rotulo: 'Entradas', valor: totais.entradas, classe: 'entrada', inteiro: false },
-    { rotulo: 'Saídas', valor: totais.saidas, classe: 'saida', inteiro: false },
-    { rotulo: 'Saldo', valor: totais.saldo, classe: totais.saldo >= 0 ? 'saldo positivo' : 'saldo negativo', inteiro: false },
-    { rotulo: 'Lançamentos', valor: totais.qtd, classe: 'neutro', inteiro: true },
-  ];
-  return (
-    <section aria-label="Totais do período" aria-busy={atualizando} className={atualizando ? 'conteudo-atualizando' : undefined}>
-      <div className="grade-totais">
-        {cartoes.map((c) => <article key={c.rotulo} className={`total ${c.classe}`}><span>{c.rotulo}</span><strong>{c.inteiro ? <ValorInteiro valor={c.valor} /> : <ValorBRL valor={c.valor} />}</strong></article>)}
-      </div>
-      <div className="grade-formas">
-        {FORMAS.map((f) => {
-          const v = totais.porForma[f.valor];
-          return <article key={f.valor} className="forma-cartao"><span className={`ponto ${f.valor}`} aria-hidden="true" /><div><strong>{f.rotulo}</strong><small>Entrou <ValorBRL valor={v.entradas} />{v.saidas ? <> · Saiu <ValorBRL valor={v.saidas} /></> : null}</small></div><b><ValorBRL valor={v.entradas - v.saidas} /></b></article>;
-        })}
-      </div>
-    </section>
-  );
-}
-
-function CartaoMeta({ titulo, entradasSite, valoresAnteriores, meta, admin, abrirConfig }: { titulo: string; entradasSite: number; valoresAnteriores: number; meta?: number; admin: boolean; abrirConfig: () => void }) {
-  const totalConsiderado = entradasSite + valoresAnteriores;
-  const detalhe = (
-    <div className="meta-detalhe" aria-label="Composição do total considerado para a meta">
-      <span><i className="meta-ponto site" aria-hidden="true" />No site<strong><ValorBRL valor={entradasSite} /></strong></span>
-      <span><i className="meta-ponto anteriores" aria-hidden="true" />Valores anteriores<strong><ValorBRL valor={valoresAnteriores} /></strong></span>
-      <span>Total considerado<strong><ValorBRL valor={totalConsiderado} /></strong></span>
-    </div>
-  );
-  if (!meta) return <section className="cartao meta"><div className="meta-cabecalho"><div><p className="sobretitulo">{titulo} · entradas brutas</p><h2><ValorBRL valor={totalConsiderado} /> <span>considerados</span></h2></div></div>{detalhe}<p>Nenhuma meta cadastrada para este período.</p>{admin && <div className="acoes"><button className="botao secundario" onClick={abrirConfig}>Cadastrar meta ou valores anteriores</button></div>}</section>;
-  const p = progressoMetaComAnteriores(entradasSite, valoresAnteriores, meta);
-  const larguraSite = Math.min(100, (entradasSite / meta) * 100);
-  const larguraAnteriores = Math.min(100 - larguraSite, (valoresAnteriores / meta) * 100);
-  return <section className="cartao meta"><div className="meta-cabecalho"><div><p className="sobretitulo">{titulo} · entradas brutas</p><h2><ValorBRL valor={p.totalConsiderado} /> <span>de {formatarBRL(meta)}</span></h2></div><strong className={p.atingida ? 'meta-ok' : ''}><ValorPercentual valor={p.percentual} /></strong></div><div className="barra-progresso barra-progresso-segmentada" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, p.percentual))} aria-label={`Meta ${p.percentual.toFixed(1)} por cento: ${formatarBRL(entradasSite)} no site e ${formatarBRL(valoresAnteriores)} de valores anteriores`}><span className="segmento-site" style={{ width: `${larguraSite}%` }} /><span className="segmento-anteriores" style={{ width: `${larguraAnteriores}%` }} /></div>{detalhe}<p>{p.atingida ? 'Meta atingida. 🎉' : <>Faltam <ValorBRL valor={p.restante} /> para atingir a meta.</>}</p></section>;
-}
-
 
 function SeletorComprovante({ arquivo, aoMudar, disabled, avisar, titulo = 'Comprovante da saída (opcional)' }: {
   arquivo: ArquivoComprovante | null;
@@ -855,6 +1051,7 @@ function VisualizadorComprovante({ lancamento, nomePessoa, fechar, avisar }: {
   fechar: () => void;
   avisar: (t: string, erro?: boolean) => void;
 }) {
+  useTravarRolagemFundo();
   const comprovante = lancamento.comprovante;
   const [url, setUrl] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
@@ -958,9 +1155,15 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
   const [descricao, setDescricao] = useState('');
   const [categoriaId, setCategoriaId] = useState('');
   const [parcelas, setParcelas] = useState('1');
+  const [bandeira, setBandeira] = useState<Bandeira | ''>('');
+  const [taxaManual, setTaxaManual] = useState('');
+  const bandeirasOpcoes = useBandeiras();
   const [salvando, setSalvando] = useState(false);
   const [arquivoComprovante, setArquivoComprovante] = useState<ArquivoComprovante | null>(null);
   const [pendenteEnvio, setPendenteEnvio] = useState<{ lancamentoId: string; arquivo: ArquivoComprovante; valor: number } | null>(null);
+  const [entrouDinheiro, setEntrouDinheiro] = useState<Contagem>(contagemVazia());
+  const [saiuDinheiro, setSaiuDinheiro] = useState<Contagem>(contagemVazia());
+  const [saldoGaveta, setSaldoGaveta] = useState<SaldoCaixaFisico | null>(null);
   const [reenviando, setReenviando] = useState(false);
   const valorRef = useRef<HTMLInputElement>(null);
   const clientIdRef = useRef(crypto.randomUUID());
@@ -975,6 +1178,16 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
 
   useEffect(() => { if (window.matchMedia('(pointer: fine)').matches) valorRef.current?.focus(); }, [data]);
 
+  // Saldo da gaveta para avisar antes de retirar/trocar além do que há.
+  useEffect(() => {
+    if (forma !== 'dinheiro') return;
+    let ativo = true;
+    carregarSaldoCaixaFisico()
+      .then((saldo) => { if (ativo) setSaldoGaveta(saldo); })
+      .catch(() => { if (ativo) setSaldoGaveta(null); });
+    return () => { ativo = false; };
+  }, [forma]);
+
   async function enviar(e: FormEvent) {
     e.preventDefault();
     if (salvando || bloqueado) return;
@@ -982,19 +1195,55 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
     const qtdParcelas = forma === 'credito' ? Number(parcelas) : null;
     const erro = validarLancamento({ tipo, forma, valor: numero, parcelas: qtdParcelas, descricao });
     if (erro) return avisar(erro, true);
+    const vendaCartao = tipo === 'entrada' && (forma === 'debito' || forma === 'credito');
+    if (vendaCartao && !bandeira) return avisar('Escolha a bandeira do cartão (Visa, Mastercard, Elo…). A taxa e a data de queda são dela.', true);
+    const desconto = vendaCartao ? descontoManual(taxaManual, numero ?? 0) : null;
+    if (desconto === 'invalido') return avisar('Taxa manual inválida: informe o valor descontado em reais, de R$ 0 até o valor da venda, ou deixe em branco para usar a taxa da bandeira.', true);
     if (!categoriaId || !categorias.some((c) => c.id === categoriaId)) return avisar('Escolha uma categoria ativa.', true);
+    if (forma === 'dinheiro') {
+      const valorCentavos = Math.round((numero ?? 0) * 100);
+      const entrouCentavos = totalCentavos(entrouDinheiro);
+      const saiuCentavos = totalCentavos(saiuDinheiro);
+      if (tipo === 'entrada') {
+        if (entrouCentavos < valorCentavos) {
+          return avisar(`Informe as notas/moedas recebidas: selecionado ${formatarBRL(entrouCentavos / 100)} para uma venda de ${formatarBRL(numero ?? 0)}.`, true);
+        }
+        if (entrouCentavos - saiuCentavos !== valorCentavos) {
+          return avisar(`O troco precisa fechar a conta: recebido ${formatarBRL(entrouCentavos / 100)} − troco ${formatarBRL(saiuCentavos / 100)} = ${formatarBRL((entrouCentavos - saiuCentavos) / 100)}, mas a venda é ${formatarBRL(numero ?? 0)}. Ajuste o troco para ${formatarBRL((entrouCentavos - valorCentavos) / 100)}.`, true);
+        }
+      } else if (saiuCentavos !== valorCentavos) {
+        return avisar(`Informe exatamente quais notas/moedas saíram: selecionado ${formatarBRL(saiuCentavos / 100)} para uma saída de ${formatarBRL(numero ?? 0)}.`, true);
+      }
+      if (saldoGaveta) {
+        const erroEstoque = erroEstoqueGaveta(saldoGaveta.contagem, tipo === 'entrada' ? entrouDinheiro : {}, saiuDinheiro);
+        if (erroEstoque) return avisar(erroEstoque, true);
+      }
+    }
     setSalvando(true);
     let lancamentoId: string | null = null;
     let error: unknown = null;
     try {
+      if (forma === 'dinheiro') {
+        lancamentoId = await salvarLancamentoDinheiro({
+          clientId: clientIdRef.current,
+          data, tipo, valor: numero ?? 0,
+          descricao: descricao.trim(), categoriaId,
+          entrou: tipo === 'entrada' ? entrouDinheiro : {},
+          saiu: saiuDinheiro,
+        });
+      } else {
       const resultado = await supabase.from('lancamentos').insert({
         client_id: clientIdRef.current,
         data, tipo, valor: numero, forma,
         parcelas: forma === 'credito' ? qtdParcelas : null,
+        bandeira: vendaCartao ? bandeira : null,
+        taxa_manual: desconto !== null,
+        taxa_desconto_valor: desconto,
         descricao: descricao.trim(), categoria_id: categoriaId, criado_por: euId,
       }).select('id').single();
       error = resultado.error;
       lancamentoId = (resultado.data as { id?: string } | null)?.id ?? null;
+      }
     } catch (e) { error = e; }
     if (error || !lancamentoId) {
       setSalvando(false);
@@ -1003,7 +1252,8 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
 
     clientIdRef.current = crypto.randomUUID();
     const arquivoParaEnviar = tipo === 'saida' ? arquivoComprovante : null;
-    setValor(''); setDescricao(''); setParcelas('1'); setArquivoComprovante(null);
+    setValor(''); setDescricao(''); setParcelas('1'); setTaxaManual(''); setArquivoComprovante(null);
+    setEntrouDinheiro(contagemVazia()); setSaiuDinheiro(contagemVazia());
 
     if (arquivoParaEnviar) {
       try {
@@ -1048,7 +1298,9 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
         </div>
         <label className="campo-valor"><span>Valor</span><input ref={valorRef} inputMode="decimal" autoComplete="off" placeholder="0,00" value={valor} disabled={bloqueado} onChange={(e) => setValor(e.target.value)} /></label>
         <label><span>Forma</span><select value={forma} disabled={bloqueado} onChange={(e) => setForma(e.target.value as Forma)}>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
+        {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <label className="campo-bandeira"><span>Bandeira</span><select value={bandeira} disabled={bloqueado} onChange={(e) => setBandeira(e.target.value as Bandeira | '')}><option value="">Escolha…</option>{bandeirasOpcoes.map((b) => <option key={b.valor} value={b.valor}>{b.rotulo}</option>)}</select></label>}
         {forma === 'credito' && <label className="campo-parcelas"><span>Parcelas</span><input type="number" min="1" max="24" value={parcelas} disabled={bloqueado} onChange={(e) => setParcelas(e.target.value)} /></label>}
+        {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <CampoTaxaManual valorVenda={parseValor(valor)} texto={taxaManual} aoMudar={setTaxaManual} disabled={bloqueado} />}
         <label className="campo-descricao"><span>Descrição</span><input maxLength={200} placeholder="Ex.: venda balcão, fornecedor…" value={descricao} disabled={bloqueado} onChange={(e) => setDescricao(e.target.value)} /></label>
         <label><span>Categoria</span><select value={categoriaId} disabled={bloqueado} onChange={(e) => { categoriaManualRef.current = true; setCategoriaId(e.target.value); }}>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
         <button className="botao primario ok" disabled={salvando || bloqueado}>{salvando ? '…' : 'OK'}</button>
@@ -1075,7 +1327,54 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
           </span>
         </div>
       )}
-      {tipo === 'entrada' && forma === 'dinheiro' && <div className="valores-rapidos"><span>Dinheiro: múltiplos de R$ 50</span>{VALORES_RAPIDOS_DINHEIRO.map((v) => <button key={v} type="button" onClick={() => { setValor(String(v)); valorRef.current?.focus(); }}>{formatarBRL(v)}</button>)}</div>}
+      {forma === 'dinheiro' && (
+        <div className="dinheiro-detalhe">
+          {tipo === 'entrada' ? (
+            <>
+              <SeletorDenominacoes
+                titulo="Notas e moedas recebidas do cliente"
+                descricao="Informe exatamente o que entrou na gaveta. Se recebeu a mais, detalhe o troco abaixo."
+                contagem={entrouDinheiro}
+                aoMudar={setEntrouDinheiro}
+                disabled={bloqueado || salvando}
+              />
+              <SeletorDenominacoes
+                titulo="Troco devolvido (se houver)"
+                descricao="O que saiu da gaveta de volta para o cliente. Recebido − troco precisa ser o valor da venda."
+                contagem={saiuDinheiro}
+                aoMudar={setSaiuDinheiro}
+                disabled={bloqueado || salvando}
+                disponivel={saldoGaveta ? Object.fromEntries(
+                  Object.keys({ ...saldoGaveta.contagem, ...entrouDinheiro }).map((k) => [
+                    k, (saldoGaveta.contagem[k] ?? 0) + (entrouDinheiro[k] ?? 0),
+                  ]),
+                ) : null}
+              />
+              <p className="dinheiro-resumo" role="status">
+                Recebido <strong>{formatarBRL(totalCentavos(entrouDinheiro) / 100)}</strong>
+                {' · '}Troco <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong>
+                {' · '}Fica na gaveta <strong>{formatarBRL((totalCentavos(entrouDinheiro) - totalCentavos(saiuDinheiro)) / 100)}</strong>
+                {parseValor(valor) !== null && <> · Venda <strong>{formatarBRL(parseValor(valor) ?? 0)}</strong></>}
+              </p>
+            </>
+          ) : (
+            <>
+              <SeletorDenominacoes
+                titulo="Notas e moedas que saíram da gaveta"
+                descricao="Informe exatamente o que foi retirado. Não dá para tirar denominação além do que há na gaveta."
+                contagem={saiuDinheiro}
+                aoMudar={setSaiuDinheiro}
+                disabled={bloqueado || salvando}
+                disponivel={saldoGaveta?.contagem ?? null}
+              />
+              <p className="dinheiro-resumo" role="status">
+                Retirando <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong>
+                {parseValor(valor) !== null && <> · Saída <strong>{formatarBRL(parseValor(valor) ?? 0)}</strong></>}
+              </p>
+            </>
+          )}
+        </div>
+      )}
       {bloqueado && <p className="nota">{futuro ? 'Dia futuro: o lançamento libera quando o dia chegar.' : foraDaSemana ? 'Funcionário só pode lançar do sábado da semana atual até hoje.' : 'Este dia está fechado. Só o administrador pode lançar ou alterar.'}</p>}
     </section>
   );
@@ -1127,19 +1426,25 @@ export function ListaLancamentos({ linhas, nomeCategoria, nomePessoa, eu, diasFe
   if (!linhas.length) return <section className="cartao vazio"><strong>Nada por aqui ainda</strong><p>{vazio}</p></section>;
   return (
     <section className="cartao tabela-cartao" aria-label="Lançamentos">
-      <div className="tabela-rolagem"><table>
+      <div className="tabela-rolagem"><table className="tabela-lancamentos">
         <thead><tr><th>{mostrarData ? 'Data e hora' : 'Hora'}</th><th>Tipo</th><th className="numero">Valor</th><th>Forma</th><th>Descrição</th><th>Comprovante</th><th>Categoria</th><th>Quem lançou</th><th><span className="sr-only">Ações</span></th></tr></thead>
         <tbody>{linhas.map((l) => {
           const podeAlterar = eu.papel === 'admin' || (l.criado_por === eu.id && !diasFechados.has(l.data) && podeLancarNaData(l.data, eu.papel));
           const comprovante = l.tipo === 'saida' ? l.comprovante : null;
           const miniatura = comprovante ? miniaturas.get(comprovante.caminho) : undefined;
           return <tr key={l.id}>
-            <td className="hora">{mostrarData ? `${formatarData(l.data)} · ` : ''}{formatarHora(l.criado_em)}{l.retroativo && <small>retroativo</small>}{l.alterado_em && <small>editado {formatarDataHora(l.alterado_em)}</small>}</td>
-            <td><span className={`etiqueta ${l.tipo}`}>{rotuloTipo(l.tipo)}</span></td>
-            <td className={`numero valor ${l.tipo}`}>{l.tipo === 'saida' ? '− ' : '+ '}{formatarBRL(l.valor)}</td>
-            <td>{rotuloForma(l.forma)}{l.parcelas && l.parcelas > 1 ? <small>{l.parcelas}x</small> : null}</td>
-            <td className="descricao">{l.descricao || '—'}</td>
-            <td className="celula-comprovante">
+            <td className="hora" data-rotulo="Hora">{mostrarData ? `${formatarData(l.data)} · ` : ''}{formatarHora(l.criado_em)}{l.retroativo && <small>retroativo</small>}{l.alterado_em && <small>editado {formatarDataHora(l.alterado_em)}</small>}</td>
+            <td data-rotulo="Tipo"><span className={`etiqueta ${l.tipo}`}>{rotuloTipo(l.tipo)}</span></td>
+            <td className={`numero valor ${l.tipo}`} data-rotulo="Valor">{l.tipo === 'saida' ? '− ' : '+ '}{formatarBRL(l.valor)}</td>
+            <td data-rotulo="Forma">{rotuloForma(l.forma)}{l.bandeira ? <small>{rotuloBandeira(l.bandeira)}</small> : null}{l.parcelas && l.parcelas > 1 ? <small>{l.parcelas}x</small> : null}
+              {l.forma === 'dinheiro' && (l.dinheiro
+                ? <small className="detalhe-dinheiro">{l.tipo === 'entrada'
+                    ? <>recebido {resumirContagem(l.dinheiro.entrou) || '—'}{resumirContagem(l.dinheiro.saiu) ? <> · troco {resumirContagem(l.dinheiro.saiu)}</> : null}</>
+                    : <>saiu {resumirContagem(l.dinheiro.saiu) || '—'}</>}</small>
+                : <small className="detalhe-dinheiro sem">sem detalhamento</small>)}
+            </td>
+            <td className="descricao" data-rotulo="Descrição">{l.descricao || '—'}</td>
+            <td className="celula-comprovante" data-rotulo="Comprovante">
               {l.tipo !== 'saida' ? <span className="sem-comprovante">—</span> : comprovante ? (
                 <button
                   type="button"
@@ -1160,9 +1465,9 @@ export function ListaLancamentos({ linhas, nomeCategoria, nomePessoa, eu, diasFe
                 </span>
               )}
             </td>
-            <td>{nomeCategoria(l.categoria_id)}</td>
-            <td>{nomePessoa(l.criado_por)}{l.alterado_por && <small>por {nomePessoa(l.alterado_por)}</small>}</td>
-            <td className="acoes-linha">{podeAlterar && <><button onClick={() => setEditando(l)}>Editar</button><button className="perigo" onClick={() => void excluir(l)}>Excluir</button></>}</td>
+            <td data-rotulo="Categoria">{nomeCategoria(l.categoria_id)}</td>
+            <td data-rotulo="Quem lançou">{nomePessoa(l.criado_por)}{l.alterado_por && <small>por {nomePessoa(l.alterado_por)}</small>}</td>
+            <td className="acoes-linha" data-rotulo="Ações">{podeAlterar && <><button onClick={() => setEditando(l)}>Editar</button><button className="perigo" onClick={() => void excluir(l)}>Excluir</button></>}</td>
           </tr>;
         })}</tbody>
       </table></div>
@@ -1173,11 +1478,18 @@ export function ListaLancamentos({ linhas, nomeCategoria, nomePessoa, eu, diasFe
 }
 
 function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa, fechar, avisar, recarregar }: { lancamento: Lancamento; eu: Eu; diasFechados: Set<string>; categorias: Categoria[]; nomePessoa: (id: string | null) => string; fechar: () => void; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void> }) {
+  useTravarRolagemFundo();
   const [data, setData] = useState(lancamento.data);
   const [tipo, setTipo] = useState<Tipo>(lancamento.tipo);
   const [valor, setValor] = useState(String(lancamento.valor).replace('.', ','));
   const [forma, setForma] = useState<Forma>(lancamento.forma);
   const [parcelas, setParcelas] = useState(String(lancamento.parcelas ?? 1));
+  const [bandeira, setBandeira] = useState<Bandeira | ''>(lancamento.bandeira ?? '');
+  const [taxaManual, setTaxaManual] = useState(
+    lancamento.taxa_manual && lancamento.taxa_desconto_valor != null
+      ? String(lancamento.taxa_desconto_valor).replace('.', ',') : '',
+  );
+  const bandeirasOpcoes = useBandeiras();
   const [descricao, setDescricao] = useState(lancamento.descricao);
   const [categoriaId, setCategoriaId] = useState(lancamento.categoria_id);
   const [salvando, setSalvando] = useState(false);
@@ -1187,6 +1499,11 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
   const [comprovanteJaRemovido, setComprovanteJaRemovido] = useState(false);
   const [visualizando, setVisualizando] = useState(false);
   const [erroParcial, setErroParcial] = useState<string | null>(null);
+  const [entrouDinheiro, setEntrouDinheiro] = useState<Contagem>(lancamento.dinheiro?.entrou ?? contagemVazia());
+  const [saiuDinheiro, setSaiuDinheiro] = useState<Contagem>(lancamento.dinheiro?.saiu ?? contagemVazia());
+  const [manterSemDetalhe, setManterSemDetalhe] = useState(
+    lancamento.forma === 'dinheiro' && !lancamento.dinheiro,
+  );
   const modalRef = useRef<HTMLElement>(null);
   const existente: Comprovante | null = comprovanteJaRemovido ? null : (lancamento.comprovante ?? null);
   const fecharSuave = useCallback(() => {
@@ -1218,12 +1535,51 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
   }, []);
 
   async function atualizarLancamento(numero: number): Promise<void> {
+    const vendaCartao = tipo === 'entrada' && (forma === 'debito' || forma === 'credito');
+    const desconto = vendaCartao ? descontoManual(taxaManual, numero) : null;
+    if (desconto === 'invalido') {
+      throw new Error('Taxa manual inválida: informe o valor descontado em reais, de R$ 0 até o valor da venda, ou deixe em branco para usar a taxa da bandeira.');
+    }
+    // Sem taxa manual: limpa e zera o percentual para o banco voltar
+    // à taxa da bandeira/geral. Com manual: o desconto em R$ manda.
+    const aplicarTaxa = vendaCartao && (desconto !== null || lancamento.taxa_manual === true);
+    const camposTaxa = {
+      taxa_manual: desconto !== null,
+      taxa_desconto_valor: desconto,
+      taxa_percentual: null,
+    };
+    if (forma === 'dinheiro' && !manterSemDetalhe) {
+      await salvarLancamentoDinheiro({
+        id: lancamento.id,
+        data, tipo, valor: numero,
+        descricao: descricao.trim(), categoriaId,
+        entrou: tipo === 'entrada' ? entrouDinheiro : {},
+        saiu: saiuDinheiro,
+      });
+      return;
+    }
+    if (lancamento.forma === 'dinheiro' && lancamento.dinheiro && forma !== 'dinheiro') {
+      await atualizarLancamentoRemovendoDinheiro({
+        id: lancamento.id,
+        data, tipo, valor: numero, forma,
+        bandeira: tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && bandeira ? bandeira : null,
+        parcelas: forma === 'credito' ? Number(parcelas) : 1,
+        descricao: descricao.trim(), categoriaId,
+      });
+      if (aplicarTaxa) {
+        const { error } = await supabase.from('lancamentos').update(camposTaxa).eq('id', lancamento.id);
+        if (error) throw error;
+      }
+      return;
+    }
     const { error } = await supabase.from('lancamentos').update({
       data,
       tipo,
       valor: numero,
       forma,
       parcelas: forma === 'credito' ? Number(parcelas) : null,
+      bandeira: tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && bandeira ? bandeira : null,
+      ...(aplicarTaxa ? camposTaxa : {}),
       descricao: descricao.trim(),
       categoria_id: categoriaId,
     }).eq('id', lancamento.id);
@@ -1242,6 +1598,17 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
     const numero = parseValor(valor);
     const erro = validarLancamento({ tipo, forma, valor: numero, parcelas: forma === 'credito' ? Number(parcelas) : null, descricao });
     if (erro) return avisar(erro, true);
+    if (forma === 'dinheiro' && !manterSemDetalhe) {
+      const valorCentavos = Math.round((numero ?? 0) * 100);
+      const entrouCentavos = totalCentavos(entrouDinheiro);
+      const saiuCentavos = totalCentavos(saiuDinheiro);
+      if (tipo === 'entrada' && entrouCentavos - saiuCentavos !== valorCentavos) {
+        return avisar(`O detalhamento precisa fechar: recebido ${formatarBRL(entrouCentavos / 100)} − troco ${formatarBRL(saiuCentavos / 100)} = ${formatarBRL((entrouCentavos - saiuCentavos) / 100)}, mas o valor é ${formatarBRL(numero ?? 0)}.`, true);
+      }
+      if (tipo === 'saida' && saiuCentavos !== valorCentavos) {
+        return avisar(`Informe exatamente quais notas/moedas saíram: selecionado ${formatarBRL(saiuCentavos / 100)} para uma saída de ${formatarBRL(numero ?? 0)}.`, true);
+      }
+    }
 
     setSalvando(true);
     setErroParcial(null);
@@ -1317,9 +1684,62 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
     <label>Tipo<select value={tipo} onChange={(e) => setTipo(e.target.value as Tipo)}><option value="entrada" disabled={Boolean(existente && !removerExistente)}>Entrada</option><option value="saida">Saída</option></select>{existente && !removerExistente && <small className="nota">Para virar entrada, remova o comprovante primeiro.</small>}</label>
     <label>Valor<input inputMode="decimal" value={valor} onChange={(e) => setValor(e.target.value)} /></label>
     <label>Forma<select value={forma} onChange={(e) => setForma(e.target.value as Forma)}>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
+    {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <label>Bandeira<select value={bandeira} onChange={(e) => setBandeira(e.target.value as Bandeira | '')}><option value="">Sem bandeira (taxa geral)</option>{bandeirasOpcoes.map((b) => <option key={b.valor} value={b.valor}>{b.rotulo}</option>)}</select></label>}
     {forma === 'credito' && <label>Parcelas<input type="number" min="1" max="24" value={parcelas} onChange={(e) => setParcelas(e.target.value)} /></label>}
+    {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <CampoTaxaManual valorVenda={parseValor(valor)} texto={taxaManual} aoMudar={setTaxaManual} />}
     <label>Categoria<select value={categoriaId} onChange={(e) => setCategoriaId(e.target.value)}>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
     <label className="largo">Descrição<input maxLength={200} value={descricao} onChange={(e) => setDescricao(e.target.value)} /></label>
+    {forma === 'dinheiro' && lancamento.forma === 'dinheiro' && !lancamento.dinheiro && (
+      <div className="largo dinheiro-legado">
+        <p className="nota">
+          Lançamento antigo em dinheiro, <strong>sem detalhamento</strong> de denominações
+          (de antes do Caixa físico). Ele não mexe na gaveta.
+        </p>
+        <label className="alternancia">
+          <input type="checkbox" checked={manterSemDetalhe} onChange={(e) => setManterSemDetalhe(e.target.checked)} />
+          <span>Manter sem detalhamento (o administrador concilia pela contagem da gaveta)</span>
+        </label>
+        {!manterSemDetalhe && <p className="nota">Desmarcado: informe abaixo as denominações para este lançamento passar a movimentar a gaveta.</p>}
+      </div>
+    )}
+    {forma === 'dinheiro' && !manterSemDetalhe && (
+      <div className="largo dinheiro-detalhe">
+        {tipo === 'entrada' ? (
+          <>
+            <SeletorDenominacoes
+              titulo="Notas e moedas recebidas do cliente"
+              contagem={entrouDinheiro}
+              aoMudar={setEntrouDinheiro}
+              disabled={salvando}
+            />
+            <SeletorDenominacoes
+              titulo="Troco devolvido (se houver)"
+              descricao="Recebido − troco precisa ser o valor do lançamento. Ao salvar, a gaveta é corrigida pela diferença."
+              contagem={saiuDinheiro}
+              aoMudar={setSaiuDinheiro}
+              disabled={salvando}
+            />
+          </>
+        ) : (
+          <SeletorDenominacoes
+            titulo="Notas e moedas que saíram da gaveta"
+            descricao="Ao salvar, a gaveta é corrigida pela diferença para o detalhamento anterior."
+            contagem={saiuDinheiro}
+            aoMudar={setSaiuDinheiro}
+            disabled={salvando}
+          />
+        )}
+        <p className="dinheiro-resumo" role="status">
+          {tipo === 'entrada'
+            ? <>Recebido <strong>{formatarBRL(totalCentavos(entrouDinheiro) / 100)}</strong> · Troco <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong> · Fica <strong>{formatarBRL((totalCentavos(entrouDinheiro) - totalCentavos(saiuDinheiro)) / 100)}</strong></>
+            : <>Retirado <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong></>}
+          {parseValor(valor) !== null && <> · Valor <strong>{formatarBRL(parseValor(valor) ?? 0)}</strong></>}
+        </p>
+      </div>
+    )}
+    {lancamento.forma === 'dinheiro' && lancamento.dinheiro && forma !== 'dinheiro' && (
+      <p className="nota largo">Ao salvar, o detalhamento em dinheiro será estornado da gaveta.</p>
+    )}
     {(tipo === 'saida' || existente) && (
       <div className="largo comprovante-edicao">
         {existente && (

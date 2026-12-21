@@ -26,6 +26,14 @@ grant all on public.vendas_anteriores to service_role;
 
 -- Leitura: somente membros liberados (e-mail ou aparelho aprovado).
 -- Escrita direta fica sem policy: só a RPC abaixo, que exige administrador.
+-- is_member/has_role precisam de execute para anon também: a policy abaixo
+-- é avaliada como quem consulta, e aparelho aprovado consulta como anon.
+-- Sem isso, "permission denied for function is_member" (correção em
+-- 202612170815_is_member_anon.sql).
+grant execute on function public.is_member(uuid)
+  to anon, authenticated, service_role;
+grant execute on function public.has_role(uuid, public.app_role)
+  to anon, authenticated, service_role;
 drop policy if exists "Membros veem valores anteriores" on public.vendas_anteriores;
 create policy "Membros veem valores anteriores" on public.vendas_anteriores
   for select to anon, authenticated

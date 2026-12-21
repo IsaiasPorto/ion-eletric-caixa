@@ -30,7 +30,11 @@
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+/* Sem smooth global: ele transformava toda rolagem programática (foco ao
+   editar, scrollIntoView) em animação, e a rodinha do mouse durante a
+   animação era ignorada — "às vezes a tela não sobe" no computador.
+   Quem quer suavidade pede behavior:'smooth' explicitamente. */
+html { scroll-behavior: auto; }
 body {
   margin: 0;
   min-width: 320px;
@@ -420,6 +424,11 @@ input[type="month"]::-webkit-calendar-picker-indicator {
   align-items: end;
 }
 .linha-lancamento:has(.campo-parcelas) { grid-template-columns: auto 140px 135px 90px minmax(160px,1fr) 175px 76px; }
+.linha-lancamento:has(.campo-bandeira) { grid-template-columns: auto minmax(0,130px) minmax(0,125px) minmax(0,145px) minmax(0,140px) minmax(140px,1fr) minmax(0,165px) 72px; }
+.linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) { grid-template-columns: auto minmax(0,120px) minmax(0,115px) minmax(0,135px) minmax(0,80px) minmax(0,135px) minmax(130px,1fr) minmax(0,155px) 72px; }
+.campo-taxa-manual .nota-taxa-manual { display: block; margin-top: 5px; font-size: .78rem; line-height: 1.25; }
+.novo-lancamento .nota-taxa-manual { color: #d9c9a8; }
+.grade-form .nota-taxa-manual { color: var(--texto-suave, #6b6257); }
 .novo-lancamento label { color: #fffaf0; }
 .novo-lancamento label > span { color: #d9c9a8; }
 .novo-lancamento input, .novo-lancamento select {
@@ -704,6 +713,10 @@ td small { display: block; color: var(--muted); margin-top: 3px; }
   padding: 30px;
   box-shadow: 0 28px 80px rgba(21,54,60,.24);
 }
+/* Rodinha dentro do modal rola só o modal, nunca a página atrás dele
+   (o fundo também é travado no JS enquanto o modal está aberto). */
+.modal-fundo { overscroll-behavior: contain; }
+.modal { overscroll-behavior: contain; }
 .modal-cabecalho { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
 .modal-cabecalho h2 { margin: 0; }
 .grade-form { grid-template-columns: repeat(2,1fr); }
@@ -783,7 +796,7 @@ td small { display: block; color: var(--muted); margin-top: 3px; }
 }
 
 @media (max-width: 980px) {
-  .linha-lancamento, .linha-lancamento:has(.campo-parcelas) { grid-template-columns: 1fr 1fr; }
+  .linha-lancamento, .linha-lancamento:has(.campo-parcelas), .linha-lancamento:has(.campo-bandeira), .linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) { grid-template-columns: 1fr 1fr; }
   .linha-lancamento .segmentado, .campo-descricao { grid-column: 1 / -1; }
   .botao.ok { min-height: 50px; }
   .grade-totais, .grade-formas { grid-template-columns: repeat(2,1fr); }
@@ -808,7 +821,7 @@ td small { display: block; color: var(--muted); margin-top: 3px; }
   .navegacao-data input { flex: 1; min-width: 0; }
   .novo-lancamento { top: 126px; padding: 19px; border-radius: 24px; }
   .novo-cabecalho { align-items: start; }
-  .linha-lancamento, .linha-lancamento:has(.campo-parcelas) { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .linha-lancamento, .linha-lancamento:has(.campo-parcelas), .linha-lancamento:has(.campo-bandeira), .linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) { grid-template-columns: 1fr 1fr; gap: 10px; }
   .grade-totais, .grade-formas { gap: 10px; }
   .total { padding: 18px; border-radius: 21px; }
   .total strong { font-size: clamp(1.28rem, 6vw, 1.7rem); }
@@ -1141,7 +1154,7 @@ h1 em {
   .novo-cabecalho { margin-bottom: 13px; }
   .novo-cabecalho h2 { font-size: 1.45rem; }
   .novo-cabecalho span { font-size: .84rem; }
-  .linha-lancamento, .linha-lancamento:has(.campo-parcelas) { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .linha-lancamento, .linha-lancamento:has(.campo-parcelas), .linha-lancamento:has(.campo-bandeira), .linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) { grid-template-columns: 1fr 1fr; gap: 10px; }
   .linha-lancamento .segmentado, .campo-descricao { grid-column: 1 / -1; }
   .campo-valor input { font-size: 1.15rem; }
   .botao.ok { min-height: 52px; width: 100%; }
@@ -1983,287 +1996,3 @@ html { overflow-anchor: none; }
   .vendas-anteriores-form { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
 }
 
-/* ===== Overflow horizontal mobile: página contida, carrosséis internos livres =====
-   Causa raiz: grades/flex com trilhas `1fr` (mínimo automático = conteúdo),
-   tabelas/gráficos largos e o cabeçalho (logo + botões) podiam empurrar a
-   largura do documento além da viewport; no iOS o overflow-x:hidden antigo
-   em html/body nem sempre segurava o arrasto lateral. Aqui cada contêiner
-   ganha min-width:0/max-width:100%, as trilhas viram minmax(0,1fr) e só
-   tabela/gráfico/carrosséis rolam por dentro. O clip em html/body/#root é
-   apenas a proteção final (não cria scroll container, preserva sticky). */
-@media (max-width: 760px) {
-  html, body, #root, .app {
-    width: 100%;
-    max-width: 100%;
-    overflow-x: hidden;
-    overflow-x: clip;
-  }
-  body { overscroll-behavior-x: none; }
-  .topo, .topo-interno, .conteudo, footer, .tela, .tela > *,
-  .cartao, .novo-lancamento, .meta, .hierarquia,
-  .bi-grade-principal, .bi-grade, .bi-grafico, .bi-barras, .bi-meta, .bi-tabela {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .topo-interno { grid-template-columns: minmax(0, 1fr) auto; }
-  .marca.compacta { min-width: 0; }
-  .marca.compacta .marca-logo { width: min(136px, 38vw); max-width: 100%; }
-  .usuario { min-width: 0; }
-  .nav-principal {
-    min-width: 0;
-    max-width: 100%;
-    width: 100%;
-  }
-  .cabecalho-periodo, .cabecalho-periodo > *, .controles-periodo,
-  .segmentado, .navegacao-data, .secao-cabecalho, .meta-cabecalho {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .segmentado button { min-width: 0; }
-  .navegacao-data input { flex: 1 1 0; min-width: 0; max-width: 100%; }
-
-  .grade-totais, .grade-formas, .bi-kpis, .bi-kpis.com-anteriores,
-  .bi-exportacoes, .comprovante-detalhes {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .linha-lancamento, .linha-lancamento:has(.campo-parcelas) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .filtros, .bi-filtros, .grade-config, .grade-form, .meta-detalhe,
-  .vendas-anteriores-form {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .grade-totais > *, .grade-formas > *, .bi-kpis > *, .linha-lancamento > *,
-  .filtros > *, .bi-filtros > *, .grade-config > *, .grade-form > *,
-  .bi-grade-principal > *, .bi-grade > *, .meta-detalhe > *,
-  .comprovante-detalhes > *, .usuario-linha > *, .solicitacao-linha > * {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .total strong, .forma-cartao b, .bi-kpi strong {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .forma-cartao { min-width: 0; }
-  .forma-cartao div, .forma-cartao strong { min-width: 0; overflow-wrap: anywhere; }
-
-  /* Rolagem só por dentro destes contêineres. */
-  .grafico, .tabela-rolagem, .carrossel {
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-  .tabela-cartao { max-width: 100%; overflow: hidden; }
-
-  .periodo-linha { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 14px; }
-  .periodo-linha > *, .periodo-linha span { min-width: 0; overflow-wrap: anywhere; }
-  .no-mes, .no-dia, .no-dias, .no-lancamentos, .no-cabecalho { min-width: 0; max-width: 100%; }
-  .no-cabecalho { grid-template-columns: 28px minmax(0, 1fr); }
-  .no-totais { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .no-totais > span { min-width: 0; }
-  .no-totais strong { white-space: normal; overflow-wrap: anywhere; }
-  .no-titulo strong, .no-titulo small { overflow-wrap: anywhere; }
-
-  .usuario-linha, .solicitacao-linha, .auditoria-linha, .categoria-linha {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .usuario-linha small, .solicitacao-linha small, .auditoria-texto,
-  .categoria-linha span, .metas-resumo p { overflow-wrap: anywhere; }
-  .campo-com-botao { width: 100%; min-width: 0; max-width: 100%; }
-  .campo-com-botao input { min-width: 0; max-width: 100%; }
-  .campo-com-botao .botao { max-width: 100%; }
-  .acoes { min-width: 0; max-width: 100%; }
-  .acoes .botao { max-width: 100%; }
-
-  .bi-donut-wrap, .bi-legenda-formas, .bi-barras-lista, .bi-barra-linha { min-width: 0; max-width: 100%; }
-  .bi-donut { max-width: 100%; }
-  .bi-legenda-formas li { grid-template-columns: 12px minmax(0, 1fr) auto; }
-  .bi-legenda-formas span, .bi-legenda-formas strong { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
-  .bi-barra-linha > div:first-child { min-width: 0; }
-  .bi-barra-linha strong, .bi-barra-linha span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
-  img, svg, iframe { max-width: 100%; }
-  .modal-fundo { max-width: 100%; }
-  .modal { max-width: 100%; }
-  .toast { width: calc(100% - 24px); max-width: calc(100% - 24px); }
-}
-@media (max-width: 430px) {
-  .marca.compacta .marca-logo { width: min(122px, 34vw); }
-  .usuario { gap: 5px; }
-  .usuario .botao { padding: 7px 9px; font-size: .8rem; white-space: nowrap; }
-  .topo-interno { padding-inline: 10px; gap: 8px; }
-}
-
-/* ===== Relatórios Personalizado no mobile: grade de uma coluna de verdade =====
-   Causa do bug da foto: a regra desktop `.bi-filtros.personalizado`
-   (duas classes) vencia a regra mobile `.bi-filtros` (uma classe), então
-   no celular a grade continuava com as 7 colunas do desktop: o carrossel
-   ficava numa coluna larga ("Dia" esticado), De/Até vazavam do cartão e
-   "Atualizar" caía numa coluna fora da tela, virando faixa escura sem
-   texto. Aqui a especificidade é igual/maior e vem por último: no mobile
-   é sempre uma coluna só, com tudo dentro do cartão. */
-@media (max-width: 760px) {
-  .bi-filtros,
-  .bi-filtros.personalizado {
-    grid-template-columns: minmax(0, 1fr);
-    width: 100%;
-    max-width: 100%;
-  }
-  .bi-filtros > *,
-  .bi-filtros.personalizado > * {
-    grid-column: 1 / -1;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .bi-filtros .bi-presets.carrossel {
-    width: 100%;
-    justify-content: flex-start;
-  }
-  .bi-filtros label {
-    display: grid;
-    gap: 6px;
-    width: 100%;
-    text-align: center;
-  }
-  .bi-filtros label > span { text-align: center; }
-  .bi-filtros label input,
-  .bi-filtros label select {
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .bi-filtros .bi-atualizar,
-  .bi-filtros.personalizado .bi-atualizar {
-    grid-column: 1 / -1;
-    justify-self: stretch;
-    width: 100%;
-    max-width: 100%;
-    min-height: 46px;
-    white-space: nowrap;
-  }
-  /* Carrosséis ocupam a largura do contêiner; itens nunca esticam. */
-  .nav-principal.carrossel,
-  .auditoria-controles .segmentado.carrossel,
-  .semana-atual.carrossel {
-    width: 100%;
-    max-width: 100%;
-    justify-content: flex-start;
-  }
-}
-
-/* ===== Folha de exportação: escolher período antes de salvar =====
-   Bottom sheet no celular (herda .modal), centrada no desktop. */
-.folha-exportacao { width: min(100%, 620px); }
-.folha-exportacao .modal-cabecalho { text-align: center; justify-content: center; position: relative; }
-.folha-exportacao .modal-cabecalho .sobretitulo { justify-content: center; }
-.folha-exportacao .modal-cabecalho .botao.fantasma { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
-.exportacao-opcoes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 16px;
-}
-.exportacao-opcao {
-  min-height: 64px;
-  border: 1px solid var(--borda);
-  border-radius: 18px;
-  background: rgba(255, 253, 248, .94);
-  color: var(--petroleo);
-  display: grid;
-  place-items: center;
-  gap: 2px;
-  padding: 10px 6px;
-  text-align: center;
-  cursor: pointer;
-  transition: background .16s ease, color .16s ease, border-color .16s ease, transform .16s ease;
-}
-.exportacao-opcao strong { font-size: .98rem; line-height: 1.15; }
-.exportacao-opcao small { color: var(--muted); font-size: .76rem; line-height: 1.25; }
-.exportacao-opcao:hover { border-color: var(--dourado); }
-.exportacao-opcao.ativa {
-  background: var(--petroleo);
-  border-color: var(--petroleo);
-  color: #fffaf0;
-  box-shadow: 0 10px 24px rgba(21, 54, 60, .18);
-}
-.exportacao-opcao.ativa small { color: #e8dcc3; }
-.exportacao-campos {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.exportacao-campos label { display: grid; gap: 6px; text-align: center; min-width: 0; }
-.exportacao-campos label > span {
-  color: var(--dourado-escuro);
-  font-size: .68rem;
-  font-weight: 800;
-  letter-spacing: .14em;
-  text-transform: uppercase;
-}
-.exportacao-campos input {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 50px;
-  text-align: center;
-  text-align-last: center;
-}
-.exportacao-meses-rapidos {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-.exportacao-meses-rapidos button {
-  min-height: 48px;
-  border: 1px solid var(--borda);
-  border-radius: 999px;
-  background: rgba(255, 253, 248, .94);
-  color: var(--petroleo);
-  font-weight: 750;
-  cursor: pointer;
-  padding: 8px 4px;
-}
-.exportacao-meses-rapidos button.ativo {
-  background: #f97316;
-  border-color: #f97316;
-  color: #fff;
-}
-.exportacao-resumo {
-  display: grid;
-  gap: 3px;
-  justify-items: center;
-  text-align: center;
-  background: #fdf8ec;
-  border: 1px solid var(--borda-suave);
-  border-radius: 18px;
-  padding: 14px 16px;
-  margin-bottom: 16px;
-  overflow-wrap: anywhere;
-}
-.exportacao-resumo strong { color: var(--petroleo); font-family: var(--serif); font-size: 1.12rem; }
-.exportacao-resumo span { color: var(--texto); font-weight: 700; font-size: .92rem; }
-.exportacao-resumo small { color: var(--muted); line-height: 1.4; }
-.exportacao-resumo .exportacao-erro { color: var(--vermelho); font-family: var(--sans); font-size: .98rem; }
-.exportacao-acoes {
-  display: grid;
-  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
-  gap: 10px;
-}
-.exportacao-acoes .botao { min-height: 54px; width: 100%; justify-content: center; font-size: 1rem; }
-@media (max-width: 760px) {
-  .folha-exportacao { width: 100%; max-width: 100%; }
-  .exportacao-opcoes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .exportacao-opcao { min-height: 62px; }
-  .exportacao-campos { grid-template-columns: minmax(0, 1fr); }
-  .exportacao-campos input { font-size: 16px; }
-  .exportacao-acoes { grid-template-columns: minmax(0, 1fr); }
-  .exportacao-acoes .botao.primario { order: -1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .exportacao-opcao { transition: none; }
-}

@@ -1,0 +1,310 @@
+/* Aba Materiais: sub-abas niveladas no topo, uma seção por vez.
+   Nada espremido: grade com minmax(0, 1fr), rolagem só dentro da
+   faixa de sub-abas no celular, nunca na página. */
+
+.mat { min-width: 0; max-width: 100%; }
+.mat-topo { text-align: center; margin-bottom: 16px; }
+.mat-topo .sobretitulo { justify-content: center; }
+.mat-topo .sobretitulo::after {
+  content: "";
+  width: 30px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--dourado), transparent);
+}
+.mat-titulo { margin: 2px 0 4px; }
+.mat-subtitulo { margin: 0; }
+
+/* Sub-abas: 7 quadradinhos do mesmo tamanho no PC; no celular a faixa
+   rola por dentro (carrossel manual), sem empurrar a página. */
+.mat-subabas {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  margin: 0 auto 18px;
+  max-width: 100%;
+  border: 1px solid var(--borda-suave);
+  border-radius: 20px;
+  background: rgba(243, 234, 217, .55);
+}
+.mat-subabas > button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 46px;
+  padding: 9px 8px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--petroleo-2);
+  font-weight: 700;
+  font-size: .94rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background .18s ease, color .18s ease;
+}
+.mat-subabas > button:hover { color: var(--petroleo); background: rgba(185, 151, 91, .12); }
+.mat-subabas > button.ativo {
+  background: var(--petroleo);
+  color: #fffaf0;
+  box-shadow: inset 0 0 0 1px rgba(216, 189, 130, .28), 0 2px 7px rgba(21, 54, 60, .16);
+}
+.mat-subabas > button.ativo:hover { background: var(--petroleo); color: #fffaf0; }
+
+.mat-secao { padding: 22px; min-width: 0; }
+.mat-secao-topo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.mat-secao-topo h3 { margin: 0 0 2px; font-size: 1.35rem; }
+.mat-secao-topo .nota { margin: 0; }
+.mat-cadastrar { flex: 0 0 auto; min-height: 44px; }
+
+.mat-busca { margin-bottom: 14px; }
+
+/* Formulário em quadradinhos nivelados: 2 colunas iguais. */
+.mat-formulario {
+  /* Ao clicar Editar lá embaixo na lista, o formulário (no topo da
+     seção) é trazido à vista parando abaixo do cabeçalho fixo. */
+  scroll-margin-top: 92px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--borda-suave);
+  border-radius: 18px;
+  background: rgba(243, 234, 217, .35);
+  min-width: 0;
+}
+.mat-formulario-acoes {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.mat-formulario-acoes .botao { min-height: 48px; }
+
+.mat-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+.mat-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--borda-suave);
+  border-radius: 16px;
+  background: rgba(255, 253, 248, .7);
+  min-width: 0;
+}
+.mat-item-texto { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
+.mat-item-texto strong, .mat-item-texto small { overflow-wrap: anywhere; }
+.mat-item-texto small { color: var(--muted); }
+.mat-item-preco {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--petroleo);
+  font-size: 1.05rem;
+}
+.mat-item-preco small { color: var(--muted); font-weight: 600; }
+.mat-item-acoes { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.mat-excluir { color: var(--vermelho); }
+.mat-vazio { text-align: center; margin: 10px 0 4px; }
+
+/* Quadradinho "comprado" da lista de faltas: grande para o dedo. */
+.mat-check {
+  display: inline-flex;
+  flex: 0 0 auto;
+  cursor: pointer;
+  padding: 4px;
+  margin: -4px;
+}
+.mat-check input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+}
+.mat-check-caixa {
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--dourado);
+  border-radius: 8px;
+  background: #fffefa;
+  display: inline-grid;
+  place-items: center;
+  transition: background .15s ease, border-color .15s ease;
+}
+.mat-check-caixa::after {
+  content: "";
+  width: 14px;
+  height: 8px;
+  border-left: 3px solid #fffaf0;
+  border-bottom: 3px solid #fffaf0;
+  transform: rotate(-45deg) translate(1px, -1px) scale(0);
+  transition: transform .15s ease;
+}
+.mat-check input:checked + .mat-check-caixa {
+  background: var(--verde);
+  border-color: var(--verde);
+}
+.mat-check input:checked + .mat-check-caixa::after { transform: rotate(-45deg) translate(1px, -1px) scale(1); }
+.mat-check input:focus-visible + .mat-check-caixa {
+  outline: 3px solid rgba(185, 151, 91, .55);
+  outline-offset: 3px;
+}
+.mat-comprado-rotulo {
+  font-size: .72rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--dourado-escuro);
+}
+.mat-falta.comprada { opacity: .75; }
+.mat-falta.comprada .mat-item-texto strong { text-decoration: line-through; }
+
+/* Histórico mensal das faltas compradas. */
+.mat-historico { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--borda-suave); }
+.mat-historico > h4 {
+  margin: 0 0 12px;
+  font-family: var(--serif);
+  font-size: 1.15rem;
+  color: var(--petroleo);
+  text-align: center;
+}
+.mat-historico-mes { margin-bottom: 16px; }
+.mat-historico-mes > h5 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 2px 8px;
+  font-size: .8rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--dourado-escuro);
+}
+.mat-historico-mes > h5 span { color: var(--muted); letter-spacing: .04em; text-transform: none; }
+
+/* Fios e cabos: um retângulo por tipo, fechado mostrando só o nome,
+   abrindo no clique. Todos com a mesma altura de cabeçalho. */
+.mat-grupos { display: grid; gap: 10px; min-width: 0; }
+.mat-grupo {
+  border: 1px solid var(--borda-suave);
+  border-radius: 18px;
+  background: rgba(243, 234, 217, .35);
+  min-width: 0;
+  overflow: hidden;
+}
+.mat-grupo.aberto { background: rgba(255, 253, 248, .55); }
+.mat-grupo-topo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--petroleo);
+  text-align: left;
+  cursor: pointer;
+}
+.mat-grupo-topo strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--serif);
+  font-size: 1.08rem;
+  overflow-wrap: anywhere;
+}
+.mat-grupo-contagem {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border: 1px solid var(--borda-suave);
+  border-radius: 999px;
+  background: rgba(255, 253, 248, .8);
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.mat-grupo-seta {
+  flex: 0 0 auto;
+  font-size: 1.4rem;
+  line-height: 1;
+  color: var(--dourado-escuro);
+  transition: transform .18s ease;
+}
+.mat-grupo.aberto .mat-grupo-seta { transform: rotate(90deg); }
+.mat-grupo-corpo {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 14px;
+  min-width: 0;
+}
+.mat-grupo-cadastrar { width: 100%; min-height: 44px; }
+
+@media (max-width: 760px) {
+  .mat-secao { padding: 18px 14px; }
+  /* Sub-abas rolam dentro da faixa; cada botão com largura natural,
+     todos com a mesma altura. */
+  .mat-subabas { overflow-x: auto; scrollbar-width: none; }
+  .mat-subabas::-webkit-scrollbar { display: none; }
+  .mat-subabas > button { flex: 1 0 auto; padding-inline: 14px; }
+  .mat-secao-topo { flex-direction: column; align-items: stretch; text-align: center; }
+  .mat-cadastrar { width: 100%; }
+  .mat-formulario { grid-template-columns: minmax(0, 1fr); padding: 14px; }
+  .mat-item { padding: 12px; }
+  .mat-item-acoes { margin-left: 0; width: 100%; }
+  .mat-item-acoes .botao { flex: 1 1 0; min-height: 44px; }
+  .mat-comprado-rotulo { margin-left: auto; }
+}
+
+/* Tubos: preço por metro e preço por barra lado a lado, em dois
+   quadradinhos do mesmo tamanho, sem espremer o nome. */
+.mat-item-precos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  flex: 0 1 300px;
+  min-width: min(260px, 100%);
+}
+.mat-item-preco-tile {
+  display: grid;
+  align-content: center;
+  gap: 1px;
+  min-height: 52px;
+  padding: 7px 12px;
+  border: 1px solid var(--borda-suave);
+  border-radius: 14px;
+  background: rgba(243, 234, 217, .45);
+  text-align: center;
+  min-width: 0;
+}
+.mat-item-preco-tile > small {
+  font-size: .68rem;
+  font-weight: 800;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--dourado-escuro);
+  white-space: nowrap;
+}
+.mat-item-preco-tile strong {
+  color: var(--petroleo);
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mat-item-preco-tile strong small { color: var(--muted); font-weight: 600; }
+.mat-item-preco-tile.barra { background: rgba(185, 151, 91, .14); }
+
+
+@media (max-width: 760px) {
+  /* No celular os dois preços ocupam a linha inteira, metade/metade,
+     abaixo do nome — nada cortado nem espremido. */
+  .mat-item-precos { flex: 1 1 100%; min-width: 0; }
+}

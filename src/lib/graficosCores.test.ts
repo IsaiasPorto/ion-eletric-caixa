@@ -1,5 +1,7 @@
 import relatoriosBruto from '../Relatorios.tsx?raw';
-import cssBruto from '../styles.css?raw';
+import cssParte1 from '../styles.css?raw';
+import cssParte2 from '../styles2.css?raw';
+const cssBruto = cssParte1 + cssParte2;
 import exportacaoBruta from './exportacao.ts?raw';
 import { describe, expect, it } from 'vitest';
 
@@ -8,10 +10,10 @@ describe('gráficos dos Relatórios: centro da rosca e cores vibrantes', () => {
   const css = cssBruto as string;
   const exportacao = exportacaoBruta as string;
 
-  it('centro da rosca mostra Total considerado + valor, sem palavra gigante solta', () => {
+  it('centro da rosca mostra Total de entradas + valor, sem palavra gigante solta', () => {
     expect(relatorios).toContain('bi-donut-centro');
-    expect(relatorios).toContain('<small>Total considerado</small>');
-    expect(relatorios).toContain('<ValorBRL valor={totalConsiderado} />');
+    expect(relatorios).toContain('<small>Total de entradas</small>');
+    expect(relatorios).toContain('<ValorBRL valor={totalEntradas} />');
     expect(relatorios).not.toContain('<span>Considerado</span>');
     expect(css).toContain('.bi-donut-centro {');
     expect(css).toContain('flex-direction:column');

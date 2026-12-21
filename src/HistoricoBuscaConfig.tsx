@@ -1,462 +1,197 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FORMAS,
-  VALORES_RAPIDOS_DINHEIRO,
-  agruparNos,
-  agruparPorPeriodo,
-  baixarArquivo,
-  diaDaSemanaCurto,
-  diasSemanaAtual,
-  diasDoMes,
-  fimMes,
   formatarBRL,
   formatarData,
   formatarDataHora,
   formatarDataLonga,
-  formatarHora,
-  gerarCsv,
   hojeBahia,
-  inicioMes,
   nomeMes,
   parseValor,
-  dataFutura,
-  podeLancarNaData,
-  partesData,
-  progressoMeta,
-  progressoMetaComAnteriores,
-  resumoTexto,
-  somaAnterioresAno,
-  valorAnterioresMes,
-  rotuloForma,
-  rotuloTipo,
-  somar,
-  somarDias,
-  somarMeses,
   traduzirErro,
-  validarLancamento,
-  type Forma,
-  type NoPeriodo,
-  type Tipo,
-  type Totais,
 } from './lib/caixa';
 import {
-  buscarLancamentos,
-  carregarEu,
-  exportarLancamentos,
-  listarCategorias,
-  listarFechamentos,
-  listarMetas,
-  listarPessoas,
   listarVendasAnteriores,
   salvarVendaAnterior,
+  adminsMaximosEntre,
   alterarNomeUsuario,
-  paraCsv,
   resumo,
   type Categoria,
-  type Comprovante,
   type Eu,
-  type Fechamento,
-  type Filtros,
-  type Lancamento,
   type Meta,
   type Papel,
   type Pessoa,
   type VendaAnterior,
 } from './lib/dados';
-import { supabase, supabaseConfigurado } from './lib/supabase';
-import {
-  ACEITE_COMPROVANTE,
-  apagarObjetoComprovante,
-  ehImagemComprovante,
-  enviarComprovante,
-  formatarTamanhoArquivo,
-  prepararComprovante,
-  removerComprovante,
-  urlAssinadaComprovante,
-  urlsAssinadasComprovantes,
-  type ArquivoComprovante,
-} from './lib/comprovante';
-import { ValorBRL, ValorInteiro, ValorPercentual } from './lib/valorAnimado';
+import { supabase } from './lib/supabase';
+import { ValorBRL } from './lib/valorAnimado';
 import { Carrossel } from './lib/Carrossel';
-const Relatorios = lazy(() => import('./Relatorios'));
 import {
   apagarAcessoDispositivo,
-  ativarContaDispositivo,
-  contaDispositivoAtiva,
-  contasDispositivo,
   decidirAcessoDispositivo,
-  desativarContaDispositivo,
-  estadoDispositivoAtivo,
   listarSolicitacoesDispositivo,
   podeApagarAcesso,
-  reivindicarPrimeiroAdminDispositivo,
-  removerContaDispositivo,
-  revogarProprioDispositivo,
-  solicitarAcessoDispositivo,
-  type EstadoDispositivo,
   type SolicitacaoDispositivo,
 } from './lib/dispositivo';
 import {
-  emailValido,
-  esquecerEmail,
-  inicialDoEmail,
-  lembrarEmail,
-  lerEmailLembrado,
-} from './lib/contaLembrada';
-import {
-  agruparAuditoriaPorDia,
+  diaAuditoria,
   grupoDaAcao,
   listarAuditoria,
-  registrarLoginUmaVez,
   rotuloAcao,
-  type GrupoAuditoria,
   type RegistroAuditoria,
 } from './lib/auditoria';
+import {
+  DENOMINACOES,
+  ROTULOS_MOVIMENTO,
+  listarMovimentosCaixaFisico,
+  type MovimentoCaixaFisico,
+} from './lib/caixaFisico';
 
-import { AvatarPessoa, ListaLancamentos, PainelTotais, TotaisNo, rotuloPapel } from './App';
+import { AvatarPessoa, rotuloPapel } from './App';
+import { TabelaContagemCaixaFisico } from './CaixaFisico';
 
-// Agrupado, Busca, auditoria e Configurações moram aqui para o App.tsx
-// não virar um arquivo gigante; os componentes compartilhados vêm do App.
-export function HistoricoAgrupado({ categorias, pessoas, nomeCategoria, nomePessoa, eu, avisar, recarregar }: {
-  categorias: Categoria[]; pessoas: Pessoa[];
-  nomeCategoria: (id: string) => string; nomePessoa: (id: string | null) => string;
-  eu: Eu; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void>;
-}) {
-  const hoje = hojeBahia();
-  const [ano, setAno] = useState(partesData(hoje).ano);
-  const [texto, setTexto] = useState('');
-  const [tipo, setTipo] = useState('');
-  const [forma, setForma] = useState('');
-  const [categoria, setCategoria] = useState('');
-  const [autor, setAutor] = useState('');
-  const [aplicados, setAplicados] = useState<Filtros>({ inicio: '', fim: '' });
-  const [meses, setMeses] = useState<NoPeriodo[]>([]);
-  const [diasPorMes, setDiasPorMes] = useState<Map<string, NoPeriodo[]>>(new Map());
-  const [linhasPorDia, setLinhasPorDia] = useState<Map<string, Lancamento[]>>(new Map());
-  const [fechamentosAno, setFechamentosAno] = useState<Fechamento[]>([]);
-  const [mesesAbertos, setMesesAbertos] = useState<Set<string>>(new Set());
-  const [diasAbertos, setDiasAbertos] = useState<Set<string>>(new Set());
-  const [carregando, setCarregando] = useState(true);
-  const [carregandoNo, setCarregandoNo] = useState<string | null>(null);
-  // Ano/filtro do que está na tela: trocar ano ou pesquisar mantém a
-  // hierarquia anterior visível até a nova chegar (sem colapsar a página).
-  const [anoExibido, setAnoExibido] = useState(ano);
-  const [filtroExibido, setFiltroExibido] = useState(false);
-  const temFiltro = Boolean(aplicados.texto || aplicados.tipo || aplicados.forma || aplicados.categoria || aplicados.autor);
-  const seqHistorico = useRef(0);
-  const abertosRef = useRef<{ meses: Set<string>; dias: Set<string> }>({ meses: new Set(), dias: new Set() });
-  abertosRef.current = { meses: mesesAbertos, dias: diasAbertos };
+// Auditoria e Configurações moram aqui para o App.tsx não virar um
+// arquivo gigante; os componentes compartilhados vêm do App. Busca e
+// Agrupado foram fundidos em Relatórios (fonte única de filtros/dados).
+type TipoHistorico = 'todos' | 'logins' | 'lancamentos' | 'gaveta' | 'acessos' | 'alteracoes';
 
-  const filtrosAno = useCallback((): Filtros => ({
-    ...aplicados, inicio: `${ano}-01-01`, fim: `${ano}-12-31`,
-  }), [ano, aplicados]);
+type ItemHistorico =
+  | { fonte: 'auditoria'; quando: string; registro: RegistroAuditoria }
+  | { fonte: 'gaveta'; quando: string; movimento: MovimentoCaixaFisico };
 
-  const carregarDias = useCallback(async (chaveMes: string, filtrosBase: Filtros, aplicar = true) => {
-    const inicio = inicioMes(chaveMes);
-    const fim = fimMes(chaveMes);
-    const linhas = await resumo({ ...filtrosBase, inicio, fim }, 'dia');
-    const dias = agruparNos(linhas).reverse();
-    if (aplicar) setDiasPorMes((atual) => new Map(atual).set(chaveMes, dias));
-    return dias;
-  }, []);
-
-  const carregarMeses = useCallback(async (preservarAbertos = false) => {
-    const seq = ++seqHistorico.current;
-    setCarregando(true);
-    try {
-      const filtros = filtrosAno();
-      const [linhas, fechs] = await Promise.all([
-        resumo(filtros, 'mes'),
-        listarFechamentos(filtros.inicio, filtros.fim),
-      ]);
-      if (seq !== seqHistorico.current) return;
-      const nos = agruparNos(linhas).reverse();
-      const filtroAtivo = Boolean(filtros.texto || filtros.tipo || filtros.forma || filtros.categoria || filtros.autor);
-      let mesesParaAbrir: string[];
-      let diasParaAbrir: string[] = [];
-      if (preservarAbertos) {
-        mesesParaAbrir = [...abertosRef.current.meses].filter((m) => nos.some((n) => n.chave === m));
-        diasParaAbrir = [...abertosRef.current.dias];
-      } else if (filtroAtivo) {
-        mesesParaAbrir = nos.map((n) => n.chave);
-      } else {
-        const mesAtual = `${ano}-${String(partesData(hoje).mes).padStart(2, '0')}-01`;
-        const abrir = ano === partesData(hoje).ano && nos.some((n) => n.chave === mesAtual)
-          ? mesAtual
-          : nos[0]?.chave;
-        mesesParaAbrir = abrir ? [abrir] : [];
-      }
-      // Dias/lançamentos abertos são buscados antes da troca: a hierarquia
-      // nova entra completa, sem flash de "nenhum dia" nem mudança de altura
-      // em duas etapas.
-      const [diasListas, linhasListas] = await Promise.all([
-        Promise.all(mesesParaAbrir.map(async (m) => [m, await carregarDias(m, filtros, false)] as const)),
-        Promise.all(diasParaAbrir.map(async (dia) => {
-          const resultado = await buscarLancamentos({ ...filtros, inicio: dia, fim: dia }, 1, 1000);
-          return [dia, resultado.linhas] as const;
-        })),
-      ]);
-      if (seq !== seqHistorico.current) return;
-      setMeses(nos);
-      setFechamentosAno(fechs);
-      setDiasPorMes(new Map(diasListas));
-      setLinhasPorDia(new Map(linhasListas));
-      setMesesAbertos(new Set(mesesParaAbrir));
-      if (!preservarAbertos) setDiasAbertos(new Set());
-      setAnoExibido(ano);
-      setFiltroExibido(filtroAtivo);
-    } catch (e) {
-      if (seq === seqHistorico.current) avisar(traduzirErro(e), true);
-    } finally {
-      if (seq === seqHistorico.current) setCarregando(false);
-    }
-  }, [ano, avisar, carregarDias, filtrosAno, hoje]);
-
-  useEffect(() => { void carregarMeses(); }, [carregarMeses]);
-
-  async function alternarMes(chave: string) {
-    const aberto = mesesAbertos.has(chave);
-    setMesesAbertos((atual) => {
-      const novo = new Set(atual);
-      if (aberto) novo.delete(chave); else novo.add(chave);
-      return novo;
-    });
-    if (!aberto && !diasPorMes.has(chave)) {
-      const seq = seqHistorico.current;
-      setCarregandoNo(chave);
-      try { await carregarDias(chave, filtrosAno()); }
-      catch (e) { if (seq === seqHistorico.current) avisar(traduzirErro(e), true); }
-      finally { if (seq === seqHistorico.current) setCarregandoNo(null); }
-    }
-  }
-
-  async function alternarDia(dia: string) {
-    const aberto = diasAbertos.has(dia);
-    setDiasAbertos((atual) => {
-      const novo = new Set(atual);
-      if (aberto) novo.delete(dia); else novo.add(dia);
-      return novo;
-    });
-    if (!aberto && !linhasPorDia.has(dia)) {
-      const seq = seqHistorico.current;
-      setCarregandoNo(dia);
-      try {
-        const resultado = await buscarLancamentos({ ...filtrosAno(), inicio: dia, fim: dia }, 1, 1000);
-        if (seq === seqHistorico.current) setLinhasPorDia((atual) => new Map(atual).set(dia, resultado.linhas));
-      } catch (e) { if (seq === seqHistorico.current) avisar(traduzirErro(e), true); }
-      finally { if (seq === seqHistorico.current) setCarregandoNo(null); }
-    }
-  }
-
-  function aplicar(e: FormEvent) {
-    e.preventDefault();
-    setAplicados({ inicio: '', fim: '', texto: texto.trim() || undefined, tipo: tipo || undefined, forma: forma || undefined, categoria: categoria || undefined, autor: autor || undefined });
-  }
-
-  function limpar() {
-    setTexto(''); setTipo(''); setForma(''); setCategoria(''); setAutor('');
-    setAplicados({ inicio: '', fim: '' });
-  }
-
-  const totalAno = somar(meses.flatMap((m) => FORMAS.flatMap((f) => [
-    { tipo: 'entrada', forma: f.valor, total: m.total.porForma[f.valor].entradas, qtd: 0 },
-    { tipo: 'saida', forma: f.valor, total: m.total.porForma[f.valor].saidas, qtd: 0 },
-  ])));
-  totalAno.qtd = meses.reduce((acc, m) => acc + m.total.qtd, 0);
-
-  return <section>
-    <div className="cabecalho-periodo cabecalho-centrado">
-      <div>
-        <p className="sobretitulo">Histórico agrupado</p>
-        <h1>Ano → Mês → <em>Dia</em></h1>
-        <p className="atualizado">Clique em um mês, como dezembro, para ver os dias. Clique em um dia para ver os lançamentos.</p>
-      </div>
-      <div className="navegacao-data">
-        <button className="botao secundario pequeno" onClick={() => setAno(ano - 1)} aria-label="Ano anterior">←</button>
-        <input type="number" min="2000" max={partesData(hoje).ano} value={ano} onChange={(e) => { const v = Number(e.target.value); if (v >= 2000 && v <= partesData(hoje).ano) setAno(v); }} aria-label="Ano do histórico" />
-        <button className="botao secundario pequeno" disabled={ano >= partesData(hoje).ano} onClick={() => setAno(ano + 1)} aria-label="Próximo ano" title={ano >= partesData(hoje).ano ? 'Ano futuro ainda não chegou' : undefined}>→</button>
-      </div>
-    </div>
-
-    <form className="cartao filtros" onSubmit={aplicar}>
-      <label className="filtro-texto">Pesquisar na descrição<input value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Ex.: venda, fornecedor…" /></label>
-      <label>Tipo<select value={tipo} onChange={(e) => setTipo(e.target.value)}><option value="">Todos</option><option value="entrada">Entradas</option><option value="saida">Saídas</option></select></label>
-      <label>Forma<select value={forma} onChange={(e) => setForma(e.target.value)}><option value="">Todas</option>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
-      <label>Categoria<select value={categoria} onChange={(e) => setCategoria(e.target.value)}><option value="">Todas</option>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
-      <label>Quem lançou<select value={autor} onChange={(e) => setAutor(e.target.value)}><option value="">Todos</option>{pessoas.filter((p) => p.papel).map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}</select></label>
-      <div className="acoes filtros-acoes">
-        <button className="botao primario" disabled={carregando}>{carregando ? 'Buscando…' : 'Pesquisar'}</button>
-        {temFiltro && <button type="button" className="botao secundario" onClick={limpar}>Limpar filtros</button>}
-      </div>
-    </form>
-
-    {filtroExibido && <p className="resultado-busca">Filtro ativo: mostrando só meses e dias com resultado em {anoExibido}. O caminho ano → mês → dia continua visível.</p>}
-    <PainelTotais totais={totalAno} atualizando={carregando && meses.length > 0} />
-
-    {carregando && meses.length === 0 ? <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Carregando histórico" />
-    : meses.length === 0 ? <section className="cartao vazio troca-conteudo"><strong>Nenhum lançamento em {anoExibido}</strong><p>{filtroExibido ? 'Nada combina com esses filtros neste ano. Limpe os filtros ou troque o ano.' : 'Quando houver lançamentos, eles aparecem aqui agrupados por mês e dia.'}</p></section>
-    : <section key={`${anoExibido}-${filtroExibido ? 'filtro' : 'tudo'}`} className={`cartao hierarquia troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando} aria-label={`Meses de ${anoExibido}`}>
-        {meses.map((mesNo) => {
-          const mesAberto = mesesAbertos.has(mesNo.chave);
-          const dias = diasPorMes.get(mesNo.chave) ?? [];
-          return <div key={mesNo.chave} className="no-mes">
-            <button type="button" className="no-cabecalho" aria-expanded={mesAberto} onClick={() => void alternarMes(mesNo.chave)}>
-              <span className="no-seta" aria-hidden="true">{'▸'}</span>
-              <span className="no-titulo"><strong>{nomeMes(partesData(mesNo.chave).mes)} de {anoExibido}</strong><small>{mesNo.total.qtd} lançamento(s)</small></span>
-              <TotaisNo total={mesNo.total} />
-            </button>
-            {mesAberto && <div className="no-dias">
-              {carregandoNo === mesNo.chave ? <div className="esqueleto-linhas" role="status" aria-label="Carregando dias"><span /><span /><span /></div>
-              : dias.length === 0 ? <p className="nota">Nenhum dia com movimentação neste mês.</p>
-              : dias.map((diaNo) => {
-                  const diaAberto = diasAbertos.has(diaNo.chave);
-                  const linhas = linhasPorDia.get(diaNo.chave) ?? [];
-                  const fechado = fechamentosAno.some((f) => f.data === diaNo.chave);
-                  return <div key={diaNo.chave} className="no-dia">
-                    <button type="button" className="no-cabecalho dia" aria-expanded={diaAberto} onClick={() => void alternarDia(diaNo.chave)}>
-                      <span className="no-seta" aria-hidden="true">{'▸'}</span>
-                      <span className="no-titulo"><strong>{formatarData(diaNo.chave)}</strong><small>{diaDaSemanaCurto(diaNo.chave)}{fechado ? ' · fechado 🔒' : ''} · {diaNo.total.qtd} lançamento(s)</small></span>
-                      <TotaisNo total={diaNo.total} />
-                    </button>
-                    {diaAberto && <div className="no-lancamentos">
-                      {carregandoNo === diaNo.chave ? <div className="esqueleto-linhas" role="status" aria-label="Carregando lançamentos"><span /><span /></div>
-                      : <ListaLancamentos linhas={linhas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu}
-                          diasFechados={new Set(fechamentosAno.map((f) => f.data))} categorias={categorias}
-                          avisar={avisar} recarregar={async () => { await recarregar(); await carregarMeses(true); }}
-                          vazio="Nenhum lançamento neste dia com os filtros atuais." />}
-                    </div>}
-                  </div>;
-                })}
-            </div>}
-          </div>;
-        })}
-      </section>}
-  </section>;
-}
-
-export function Busca({ categorias, pessoas, nomeCategoria, nomePessoa, eu, avisar, recarregar }: { categorias: Categoria[]; pessoas: Pessoa[]; nomeCategoria: (id: string) => string; nomePessoa: (id: string | null) => string; eu: Eu; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void> }) {
-  const hoje = hojeBahia();
-  const [inicio, setInicio] = useState(inicioMes(hoje));
-  const [fim, setFim] = useState(hoje);
-  const [texto, setTexto] = useState('');
-  const [tipo, setTipo] = useState('');
-  const [forma, setForma] = useState('');
-  const [categoria, setCategoria] = useState('');
-  const [autor, setAutor] = useState('');
-  const [pagina, setPagina] = useState(1);
-  const [linhas, setLinhas] = useState<Lancamento[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totais, setTotais] = useState<Totais>(() => somar([]));
-  const [carregando, setCarregando] = useState(false);
-  const [fechamentosBusca, setFechamentosBusca] = useState<Fechamento[]>([]);
-  const [textoDebounced, setTextoDebounced] = useState('');
-  const seqBusca = useRef(0);
-  useEffect(() => { const id = window.setTimeout(() => setTextoDebounced(texto), 350); return () => window.clearTimeout(id); }, [texto]);
-  useEffect(() => { setPagina(1); }, [inicio, fim, textoDebounced, tipo, forma, categoria, autor]);
-  const filtros = useMemo<Filtros>(() => ({ inicio, fim, texto: textoDebounced, tipo, forma, categoria, autor }), [inicio, fim, textoDebounced, tipo, forma, categoria, autor]);
-
-  const buscar = useCallback(async () => {
-    if (inicio > fim) { avisar('A data inicial precisa ser anterior à final.', true); return; }
-    const seq = ++seqBusca.current;
-    setCarregando(true);
-    try {
-      const [resultado, res, fechs] = await Promise.all([buscarLancamentos(filtros, pagina, 50), resumo(filtros, 'total'), listarFechamentos(inicio, fim)]);
-      if (seq !== seqBusca.current) return;
-      setLinhas(resultado.linhas); setTotal(resultado.total); setTotais(somar(res)); setFechamentosBusca(fechs);
-    } catch (e) { if (seq === seqBusca.current) avisar(traduzirErro(e), true); }
-    finally { if (seq === seqBusca.current) setCarregando(false); }
-  }, [avisar, filtros, fim, inicio, pagina]);
-
-  useEffect(() => { void buscar(); }, [buscar]);
-
-  async function exportar() {
-    try {
-      const todas = await exportarLancamentos(filtros);
-      baixarArquivo(`ion-eletric-busca-${inicio}-a-${fim}.csv`, gerarCsv(paraCsv(todas, nomeCategoria, nomePessoa)));
-      avisar(`Exportação pronta: ${todas.length} lançamento(s).`);
-    } catch (e) { avisar(traduzirErro(e), true); }
-  }
-
-  return <section>
-    <div className="cabecalho-periodo"><div><p className="sobretitulo">Histórico</p><h1>Busca e <em>filtros</em></h1><p className="atualizado">Encontre lançamentos e exporte o resultado para Excel/SharePoint.</p></div></div>
-    <form className="cartao filtros" onSubmit={(e) => { e.preventDefault(); if (pagina !== 1) setPagina(1); else void buscar(); }}>
-      <label>De<input type="date" value={inicio} max={hojeBahia()} onChange={(e) => { if (!dataFutura(e.target.value)) setInicio(e.target.value); }} /></label>
-      <label>Até<input type="date" value={fim} max={hojeBahia()} onChange={(e) => { if (!dataFutura(e.target.value)) setFim(e.target.value); }} /></label>
-      <label className="filtro-texto">Texto na descrição<input value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Buscar…" /></label>
-      <label>Tipo<select value={tipo} onChange={(e) => setTipo(e.target.value)}><option value="">Todos</option><option value="entrada">Entradas</option><option value="saida">Saídas</option></select></label>
-      <label>Forma<select value={forma} onChange={(e) => setForma(e.target.value)}><option value="">Todas</option>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
-      <label>Categoria<select value={categoria} onChange={(e) => setCategoria(e.target.value)}><option value="">Todas</option>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
-      <label>Quem lançou<select value={autor} onChange={(e) => setAutor(e.target.value)}><option value="">Todos</option>{pessoas.filter((p) => p.papel).map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}</select></label>
-      <div className="acoes filtros-acoes"><button className="botao primario" disabled={carregando}>{carregando ? 'Buscando…' : 'Buscar'}</button><button type="button" className="botao secundario" onClick={() => void exportar()}>Exportar CSV</button></div>
-    </form>
-    <PainelTotais totais={totais} atualizando={carregando} />
-    <p className="resultado-busca">{total} lançamento(s) encontrado(s){total > 50 ? ` · página ${pagina} de ${Math.ceil(total / 50)}` : ''}{carregando ? <span className="atualizando-rotulo" role="status"> · Atualizando…</span> : null}</p>
-    <div key={pagina} className={`troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando}>
-      <ListaLancamentos linhas={linhas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} diasFechados={new Set(fechamentosBusca.map((f) => f.data))} categorias={categorias} avisar={avisar} recarregar={async () => { await recarregar(); await buscar(); }} vazio="Nenhum lançamento combina com esses filtros." mostrarData />
-    </div>
-    {total > 50 && <div className="paginacao"><button className="botao secundario" disabled={pagina <= 1} onClick={() => setPagina(pagina - 1)}>Anterior</button><span>Página {pagina}</span><button className="botao secundario" disabled={pagina >= Math.ceil(total / 50)} onClick={() => setPagina(pagina + 1)}>Próxima</button></div>}
-  </section>;
-}
-
-function AuditoriaAtividade() {
+/**
+ * Histórico único de Configurações (avaliação 2026-12-17, item 9):
+ * auditoria (quem entrou/alterou) e movimentos da gaveta contam a mesma
+ * história, então moram numa seção só, misturados por data/hora, com
+ * filtro de tipo. Nenhum registro some: as duas fontes paginam juntas em
+ * "Mostrar registros mais antigos". As linhas de auditoria
+ * caixa_fisico_* não repetem aqui porque o movimento da gaveta é o mesmo
+ * fato, com denominações e valor — a trilha completa segue no banco.
+ */
+function HistoricoUnico() {
   const [registros, setRegistros] = useState<RegistroAuditoria[]>([]);
+  const [movimentos, setMovimentos] = useState<MovimentoCaixaFisico[]>([]);
   const [carregando, setCarregando] = useState(true);
-  const [erroAuditoria, setErroAuditoria] = useState<string | null>(null);
-  const [grupo, setGrupo] = useState<GrupoAuditoria>('todos');
-  const [temMais, setTemMais] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const [tipo, setTipo] = useState<TipoHistorico>('todos');
+  const [temMaisAuditoria, setTemMaisAuditoria] = useState(false);
+  const [temMaisGaveta, setTemMaisGaveta] = useState(false);
   // Hoje nasce aberto e dias passados recolhidos; o toque do admin manda.
   const [diasAbertosManual, setDiasAbertosManual] = useState<Set<string>>(new Set());
   const [diasFechadosManual, setDiasFechadosManual] = useState<Set<string>>(new Set());
+  // A seção inteira começa recolhida para não poluir Configurações.
+  const [secaoAberta, setSecaoAberta] = useState(false);
+  const [jaCarregou, setJaCarregou] = useState(false);
   const seqRef = useRef(0);
 
-  const carregar = useCallback(async (antes?: { ocorridoEm: string; id: number }) => {
+  const carregar = useCallback(async (maisAntigos = false) => {
     const seq = ++seqRef.current;
     setCarregando(true);
     try {
-      const pagina = await listarAuditoria(60, antes);
+      const ultimoRegistro = registros[registros.length - 1];
+      const ultimoMovimento = movimentos[movimentos.length - 1];
+      const [paginaAuditoria, paginaGaveta] = await Promise.all([
+        !maisAntigos || temMaisAuditoria
+          ? listarAuditoria(60, maisAntigos && ultimoRegistro
+            ? { ocorridoEm: ultimoRegistro.ocorridoEm, id: ultimoRegistro.id } : undefined)
+          : Promise.resolve(null),
+        !maisAntigos || temMaisGaveta
+          ? listarMovimentosCaixaFisico(60, maisAntigos && ultimoMovimento
+            ? { criadoEm: ultimoMovimento.criadoEm, id: ultimoMovimento.id } : undefined)
+          : Promise.resolve(null),
+      ]);
       if (seq !== seqRef.current) return;
-      setRegistros((atuais) => (antes ? [...atuais, ...pagina] : pagina));
-      setTemMais(pagina.length === 60);
-      setErroAuditoria(null);
+      if (paginaAuditoria) {
+        setRegistros((atuais) => (maisAntigos ? [...atuais, ...paginaAuditoria] : paginaAuditoria));
+        setTemMaisAuditoria(paginaAuditoria.length === 60);
+      }
+      if (paginaGaveta) {
+        setMovimentos((atuais) => (maisAntigos ? [...atuais, ...paginaGaveta] : paginaGaveta));
+        setTemMaisGaveta(paginaGaveta.length === 60);
+      }
+      setErro(null);
     } catch (e) {
       if (seq !== seqRef.current) return;
       const msg = e instanceof Error ? e.message : '';
-      setErroAuditoria(/listar_auditoria|function|schema cache/i.test(msg)
-        ? 'A auditoria ainda não foi ativada no banco de dados.'
+      setErro(/listar_auditoria|listar_movimentos|function|schema cache/i.test(msg)
+        ? 'O histórico ainda não foi ativado no banco de dados.'
         : traduzirErro(e));
     } finally {
       if (seq === seqRef.current) setCarregando(false);
     }
-  }, []);
+  }, [movimentos, registros, temMaisAuditoria, temMaisGaveta]);
 
-  useEffect(() => { void carregar(); }, [carregar]);
+  function alternarSecao() {
+    const nova = !secaoAberta;
+    setSecaoAberta(nova);
+    if (nova && !jaCarregou) { setJaCarregou(true); void carregar(); }
+  }
 
-  const visiveis = grupo === 'todos' ? registros : registros.filter((r) => grupoDaAcao(r.acao) === grupo);
-  const gruposPorDia = agruparAuditoriaPorDia(visiveis);
-  const ultimo = registros[registros.length - 1];
+  const itens: ItemHistorico[] = [
+    ...registros
+      .filter((r) => !r.acao.startsWith('caixa_fisico_'))
+      .map((registro): ItemHistorico => ({ fonte: 'auditoria', quando: registro.ocorridoEm, registro })),
+    ...movimentos.map((movimento): ItemHistorico => ({ fonte: 'gaveta', quando: movimento.criadoEm, movimento })),
+  ].sort((a, b) => b.quando.localeCompare(a.quando));
+
+  const visiveis = itens.filter((item) => {
+    if (tipo === 'todos') return true;
+    if (tipo === 'gaveta') return item.fonte === 'gaveta';
+    return item.fonte === 'auditoria' && grupoDaAcao(item.registro.acao) === tipo;
+  });
+
+  const hoje = hojeBahia();
+  const porDia = new Map<string, ItemHistorico[]>();
+  for (const item of visiveis) {
+    const dia = diaAuditoria(item.quando) || hoje;
+    const lista = porDia.get(dia);
+    if (lista) lista.push(item); else porDia.set(dia, [item]);
+  }
+  const gruposPorDia = Array.from(porDia.entries())
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([data, lista]) => {
+      const longo = formatarDataLonga(data);
+      return {
+        data,
+        titulo: longo.charAt(0).toUpperCase() + longo.slice(1),
+        itens: lista,
+        abertoInicial: data === hoje,
+      };
+    });
+
   const diaAberto = (data: string, abertoInicial: boolean) =>
     diasAbertosManual.has(data) || (abertoInicial && !diasFechadosManual.has(data));
-  function alternarDiaAuditoria(data: string, abertoInicial: boolean) {
+  function alternarDia(data: string, abertoInicial: boolean) {
     const aberto = diaAberto(data, abertoInicial);
     setDiasAbertosManual((atual) => { const novo = new Set(atual); if (aberto) novo.delete(data); else novo.add(data); return novo; });
     setDiasFechadosManual((atual) => { const novo = new Set(atual); if (aberto) novo.add(data); else novo.delete(data); return novo; });
   }
 
+  const temMais = temMaisAuditoria || temMaisGaveta;
+  const vazio = registros.length === 0 && movimentos.length === 0;
+
   return (
-    <section className="cartao config-cartao largo-config" aria-labelledby="titulo-auditoria">
-      <h2 id="titulo-auditoria">Atividade e auditoria</h2>
-      <p className="subtitulo">Quem entrou e quem salvou ou alterou algo, com data e hora da Bahia. Somente o administrador vê esta lista. Os registros começam a partir da ativação da auditoria; o que aconteceu antes não é reconstruído.</p>
+    <section className="cartao config-cartao largo-config secao-recolhivel" aria-labelledby="titulo-historico">
+      <button type="button" className="secao-recolhivel-cabecalho" aria-expanded={secaoAberta} onClick={alternarSecao}>
+        <span>
+          <strong id="titulo-historico">Histórico da loja</strong>
+          <small>Quem entrou, quem salvou ou alterou algo e cada movimento da gaveta, com data e hora da Bahia. Somente o administrador vê esta lista.</small>
+        </span>
+        <span className="auditoria-dia-acao">{secaoAberta ? 'Recolher' : 'Expandir'}</span>
+      </button>
+      {secaoAberta && (<div className="secao-recolhivel-corpo">
+      <p className="subtitulo">Os registros começam a partir da ativação da auditoria; o que aconteceu antes não é reconstruído.</p>
       <div className="auditoria-controles">
-        <Carrossel dependencia={grupo} className="segmentado" ariaLabel="Filtrar atividade">
+        <Carrossel dependencia={tipo} className="segmentado" ariaLabel="Filtrar histórico">
           {([
             ['todos', 'Tudo'],
             ['logins', 'Logins'],
             ['lancamentos', 'Lançamentos'],
+            ['gaveta', 'Gaveta'],
             ['acessos', 'Acessos'],
             ['alteracoes', 'Alterações'],
-          ] as [GrupoAuditoria, string][]).map(([valor, rotulo]) => (
-            <button key={valor} type="button" aria-pressed={grupo === valor}
-              className={grupo === valor ? 'ativo' : ''} onClick={() => setGrupo(valor)}>
+          ] as [TipoHistorico, string][]).map(([valor, rotulo]) => (
+            <button key={valor} type="button" aria-pressed={tipo === valor}
+              className={tipo === valor ? 'ativo' : ''} onClick={() => setTipo(valor)}>
               {rotulo}
             </button>
           ))}
@@ -466,37 +201,39 @@ function AuditoriaAtividade() {
           {carregando ? 'Atualizando…' : 'Atualizar'}
         </button>
       </div>
-      {erroAuditoria && <p className="aviso erro" role="alert">{erroAuditoria}</p>}
-      {carregando && registros.length === 0 ? (
-        <div className="esqueleto-linhas" role="status" aria-label="Carregando atividade"><span /><span /><span /></div>
+      {erro && <p className="aviso erro" role="alert">{erro}</p>}
+      {carregando && vazio ? (
+        <div className="esqueleto-linhas" role="status" aria-label="Carregando histórico"><span /><span /><span /></div>
       ) : visiveis.length ? (
-        <div key={grupo} className={`lista-auditoria troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando}>
+        <div key={tipo} className={`lista-auditoria troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando}>
           {gruposPorDia.map((grupoDia) => {
             const aberto = diaAberto(grupoDia.data, grupoDia.abertoInicial);
-            const qtd = grupoDia.registros.length;
+            const qtd = grupoDia.itens.length;
             return (
               <section key={grupoDia.data} className="auditoria-dia">
                 <button
                   type="button"
                   className="auditoria-dia-cabecalho"
                   aria-expanded={aberto}
-                  onClick={() => alternarDiaAuditoria(grupoDia.data, grupoDia.abertoInicial)}
+                  onClick={() => alternarDia(grupoDia.data, grupoDia.abertoInicial)}
                 >
                   <span className="no-seta" aria-hidden="true">{'▸'}</span>
-                  <span><strong>{grupoDia.abertoInicial ? `Hoje · ${grupoDia.titulo}` : grupoDia.titulo}</strong><small>{qtd} registro{qtd === 1 ? '' : 's'}{grupo === 'todos' ? '' : ' neste filtro'}</small></span>
+                  <span><strong>{grupoDia.abertoInicial ? `Hoje · ${grupoDia.titulo}` : grupoDia.titulo}</strong><small>{qtd} registro{qtd === 1 ? '' : 's'}{tipo === 'todos' ? '' : ' neste filtro'}</small></span>
                   <span className="auditoria-dia-acao">{aberto ? 'Recolher' : 'Expandir'}</span>
                 </button>
                 {aberto && (
                   <div className="auditoria-dia-registros">
-                    {grupoDia.registros.map((r) => (
-                      <article key={r.id} className="auditoria-linha">
-                        <AvatarPessoa rotulo={r.atorNome} pequeno />
+                    {grupoDia.itens.map((item) => item.fonte === 'auditoria' ? (
+                      <article key={`auditoria-${item.registro.id}`} className="auditoria-linha">
+                        <AvatarPessoa rotulo={item.registro.atorNome} pequeno />
                         <div className="auditoria-texto">
-                          <p><strong>{r.atorNome}</strong> <span className="etiqueta papel-pendente">{rotuloAcao(r.acao)}</span></p>
-                          <p className="auditoria-resumo">{r.resumo}</p>
-                          <small>{formatarDataHora(r.ocorridoEm)} · horário da Bahia{r.atorTipo === 'dispositivo' ? ' · aparelho sem PIN' : r.atorTipo === 'email' ? ' · conta com e-mail' : ''}</small>
+                          <p><strong>{item.registro.atorNome}</strong> <span className="etiqueta papel-pendente">{rotuloAcao(item.registro.acao)}</span></p>
+                          <p className="auditoria-resumo">{item.registro.resumo}</p>
+                          <small>{formatarDataHora(item.registro.ocorridoEm)} · horário da Bahia{item.registro.atorTipo === 'dispositivo' ? ' · aparelho sem PIN' : item.registro.atorTipo === 'email' ? ' · conta com e-mail' : ''}</small>
                         </div>
                       </article>
+                    ) : (
+                      <MovimentoGavetaHistorico key={`gaveta-${item.movimento.id}`} movimento={item.movimento} />
                     ))}
                   </div>
                 )}
@@ -505,19 +242,60 @@ function AuditoriaAtividade() {
           })}
         </div>
       ) : (
-        <p className="nota">{grupo === 'todos'
-          ? 'Nenhuma atividade registrada ainda. Entradas e alterações passam a aparecer aqui.'
+        <p className="nota">{tipo === 'todos'
+          ? 'Nenhum registro ainda. Entradas, alterações e movimentos da gaveta passam a aparecer aqui.'
           : 'Nada neste filtro nos registros carregados.'}</p>
       )}
-      {temMais && ultimo && (
+      {temMais && (
         <div className="acoes">
           <button type="button" className="botao secundario pequeno" disabled={carregando}
-            onClick={() => void carregar({ ocorridoEm: ultimo.ocorridoEm, id: ultimo.id })}>
+            onClick={() => void carregar(true)}>
             {carregando ? 'Carregando…' : 'Mostrar registros mais antigos'}
           </button>
         </div>
       )}
+      </div>)}
     </section>
+  );
+}
+
+/** Movimento da gaveta dentro do histórico único, com a tabelinha de denominações. */
+function MovimentoGavetaHistorico({ movimento: m }: { movimento: MovimentoCaixaFisico }) {
+  const itens = DENOMINACOES
+    .map((d) => {
+      const quantidade = m.denominacoes[String(d.centavos)] ?? 0;
+      return { rotulo: d.rotulo, tipo: d.tipo, quantidade, subtotal: (d.centavos * quantidade) / 100 };
+    })
+    .filter((item) => item.quantidade !== 0);
+  const totalNotas = itens.filter((i) => i.tipo === 'nota').reduce((soma, i) => soma + i.subtotal, 0);
+  const totalMoedas = itens.filter((i) => i.tipo === 'moeda').reduce((soma, i) => soma + i.subtotal, 0);
+  const motivo = m.tipo === 'ajuste' ? m.resumo.match(/ — (.+)\.$/)?.[1] : null;
+  return (
+    <article className="movimento-gaveta">
+      <header className="movimento-gaveta-cabecalho">
+        <div className="movimento-gaveta-quem">
+          <strong>{m.atorNome}</strong>
+          <span className="etiqueta papel-pendente">{ROTULOS_MOVIMENTO[m.tipo] ?? m.tipo}</span>
+        </div>
+        <strong className={`movimento-gaveta-valor ${m.valor < 0 ? 'texto-saida' : 'texto-entrada'}`}>
+          {m.valor < 0 ? '− ' : '+ '}{formatarBRL(Math.abs(m.valor))}
+        </strong>
+      </header>
+      <p className="movimento-gaveta-quando">
+        {formatarDataHora(m.criadoEm)} · horário da Bahia
+        {m.atorTipo === 'dispositivo' ? ' · aparelho sem PIN' : m.atorTipo === 'email' ? ' · conta com e-mail' : ''}
+      </p>
+      {motivo && <p className="movimento-gaveta-motivo">Motivo: {motivo}</p>}
+      {itens.length > 0 && (
+        <TabelaContagemCaixaFisico
+          itens={itens}
+          total={m.valor}
+          totalNotas={totalNotas}
+          totalMoedas={totalMoedas}
+          compacta
+        />
+      )}
+    </article>
   );
 }
 
@@ -534,6 +312,10 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
   const [novaCategoria, setNovaCategoria] = useState('');
   const [pendente, setPendente] = useState<string | null>(null);
   const [solicitacoes, setSolicitacoes] = useState<SolicitacaoDispositivo[]>([]);
+  // Quem é o administrador máximo, segundo o banco (por id, sem e-mail
+  // no código). Se a consulta falhar, fica vazio e a trava do banco vale.
+  const [idsAdminMaximo, setIdsAdminMaximo] = useState<Set<string>>(
+    () => new Set(eu.adminMaximo ? [eu.id] : []));
   const [erroSolicitacoes, setErroSolicitacoes] = useState<string | null>(null);
   const metaSujoRef = useRef<{ mes: boolean; ano: boolean }>({ mes: false, ano: false });
   const carregarSolicitacoes = useCallback(async () => {
@@ -541,6 +323,20 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
     try { setSolicitacoes(await listarSolicitacoesDispositivo()); setErroSolicitacoes(null); }
     catch (e) { setErroSolicitacoes(traduzirErro(e)); }
   }, [admin]);
+  const idsContasEmail = pessoas.filter((p) => p.email.includes('@')).map((p) => p.id).join(',');
+  useEffect(() => {
+    let ativo = true;
+    // Aparelho sem PIN consulta como anon, sem execute na RPC: nem chama.
+    if (!admin || eu.tipoAcesso !== 'email' || !idsContasEmail) {
+      setIdsAdminMaximo(new Set(eu.adminMaximo ? [eu.id] : []));
+      return;
+    }
+    adminsMaximosEntre(idsContasEmail.split(','))
+      .then((ids) => { if (ativo) setIdsAdminMaximo(ids); })
+      .catch(() => { if (ativo) setIdsAdminMaximo(new Set(eu.adminMaximo ? [eu.id] : [])); });
+    return () => { ativo = false; };
+  }, [admin, eu.tipoAcesso, eu.adminMaximo, eu.id, idsContasEmail]);
+
   useEffect(() => {
     void carregarSolicitacoes();
     const id = window.setInterval(() => void carregarSolicitacoes(), 15000);
@@ -699,16 +495,20 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
         </article>) : <p className="nota">Nenhuma solicitação de aparelho ainda.</p>}</div>
       </section>
 
-      <AuditoriaAtividade />
+      <HistoricoUnico />
 
       <section className="cartao config-cartao largo-config">
-        <h2>Contas antigas com e-mail</h2>
-        <p className="subtitulo">Contas criadas antes pelo e-mail/senha. Novas contas usam a solicitação sem PIN acima. Ninguém sem liberação vê os valores.</p>
-        <div className="lista-usuarios">{pessoas.filter((p) => p.email.includes('@')).map((p) => <article key={p.id} className="usuario-linha"><div><strong>{p.nome}{p.id === eu.id ? ' (você)' : ''}</strong><small>{p.email} · cadastro em {formatarData(p.criadoEm.slice(0, 10))}{p.nomeAlteradoEm ? ' · já usou a alteração própria de nome' : ''}</small></div><span className={`etiqueta papel-${p.papel ?? 'pendente'}`}>{rotuloPapel(p.papel)}</span><div className="acoes">
-          <button className="botao secundario pequeno" disabled={pendente === `nome-${p.id}`} onClick={() => void alterarNomeAdmin(p.id, p.nome, 'email')}>Alterar nome</button>
-          {p.papel !== 'funcionario' && <button className="botao secundario pequeno" disabled={pendente === `papel-${p.id}`} onClick={() => void definirPapel(p, 'funcionario')}>Funcionário</button>}
-          {p.papel !== 'admin' && <button className="botao secundario pequeno" disabled={pendente === `papel-${p.id}`} onClick={() => void definirPapel(p, 'admin')}>Administrador</button>}
-          {p.papel && <button className="botao fantasma pequeno perigo-texto" disabled={pendente === `papel-${p.id}`} onClick={() => void definirPapel(p, null)}>Remover acesso</button>}
+        <h2>Contas com e-mail</h2>
+        <p className="subtitulo">Quem cria conta com e-mail/senha fica aguardando aqui, sem confirmar link nenhum: aprove como Funcionário ou Administrador para liberar. Ninguém sem liberação vê os valores.</p>
+        <div className="lista-usuarios">{pessoas.filter((p) => p.email.includes('@')).map((p) => <article key={p.id} className="usuario-linha"><div><strong>{p.nome}{p.id === eu.id ? ' (você)' : ''}</strong><small>{p.email} · cadastro em {formatarData(p.criadoEm.slice(0, 10))}{p.nomeAlteradoEm ? ' · já usou a alteração própria de nome' : ''}</small></div><span className={`etiqueta papel-${p.papel ?? 'pendente'}`}>{idsAdminMaximo.has(p.id) ? 'Administrador máximo' : rotuloPapel(p.papel)}</span><div className="acoes">
+          {!(idsAdminMaximo.has(p.id) && p.id !== eu.id) && <button className="botao secundario pequeno" disabled={pendente === `nome-${p.id}`} onClick={() => void alterarNomeAdmin(p.id, p.nome, 'email')}>Alterar nome</button>}
+          {idsAdminMaximo.has(p.id)
+            ? <span className="nota">Conta da loja: acesso protegido, não pode ser removido, rebaixado nem ter o nome alterado por outra pessoa.</span>
+            : <>
+              {p.papel !== 'funcionario' && <button className="botao secundario pequeno" disabled={pendente === `papel-${p.id}`} onClick={() => void definirPapel(p, 'funcionario')}>Funcionário</button>}
+              {p.papel !== 'admin' && <button className="botao secundario pequeno" disabled={pendente === `papel-${p.id}`} onClick={() => void definirPapel(p, 'admin')}>Administrador</button>}
+              {p.papel && <button className="botao fantasma pequeno perigo-texto" disabled={pendente === `papel-${p.id}`} onClick={() => void definirPapel(p, null)}>Remover acesso</button>}
+            </>}
         </div></article>)}</div>
       </section>
 

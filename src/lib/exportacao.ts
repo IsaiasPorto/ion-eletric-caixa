@@ -1,5 +1,6 @@
 import { formatarBRL, formatarData, formatarDataHora, nomeMes } from './caixa';
 import type { GrupoBI, LinhaPowerBI, ResumoBI } from './bi';
+import type { ResumoCaixaFisicoRelatorio } from './caixaFisico';
 import { LOGO_PDF_ALTURA, LOGO_PDF_JPEG_BASE64, LOGO_PDF_LARGURA } from './logoPdf';
 
 export function baixarBlob(nome: string, blob: Blob) {
@@ -125,9 +126,7 @@ function zipStore(arquivos: { nome: string; dados: Uint8Array }[]): Blob {
   end.setUint16(10, arquivos.length, true);
   end.setUint32(12, centralSize, true);
   end.setUint32(16, offset, true);
-  return new Blob([...partes, ...central, new Uint8Array(end.buffer)] as BlobPart[], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
+  return new Blob([...partes, ...central, new Uint8Array(end.buffer)] as BlobPart[], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
 
 export function gerarXlsxPowerBI(
@@ -154,7 +153,7 @@ export function gerarXlsxPowerBI(
       nome: 'ValoresAnteriores',
       larguras: [16, 14, 24, 24, 58],
       linhas: [
-        ['Mes_referencia', 'Ano', 'Valor_configurado', 'Valor_considerado', 'Como ler'],
+        ['Mes_referencia', 'Ano', 'Valor_configurado', 'Valor_no_periodo', 'Como ler'],
         ...resumo.detalheAnteriores.map((d) => [
           `${nomeMes(d.mes)} de ${d.ano}`,
           d.ano,
@@ -173,14 +172,14 @@ export function gerarXlsxPowerBI(
         ['Indicador', 'Valor', 'Como ler'],
         ['Período', periodoTitulo, filtrosTexto],
         ['Entradas no site', resumo.entradasSite, 'Lançamentos de entrada registrados no site.'],
-        ['Valores anteriores', resumo.valoresAnteriores, 'Valor manual anterior/fora do site considerado no período. Não é lançamento.'],
-        ['Entradas consideradas p/ meta', resumo.entradasConsideradas, 'Entradas no site + valores anteriores.'],
+        ['Valores anteriores', resumo.valoresAnteriores, 'Valor manual anterior/fora do site neste período. Não é lançamento.'],
+        ['Total p/ meta', resumo.entradasConsideradas, 'Entradas no site + valores anteriores.'],
         ['Entradas (lançamentos)', resumo.entradas, 'Mesmo total das entradas no site, para compatibilidade.'],
         ['Saídas', resumo.saidas, 'Total que saiu no período filtrado.'],
         ['Saídas com comprovante', resumo.qtdSaidasComComprovante, 'Quantidade de saídas com foto/PDF anexado no site. O arquivo fica privado; esta exportação não traz link.'],
         ['Saídas sem comprovante', resumo.qtdSaidasSemComprovante, 'Quantidade de saídas ainda sem foto/PDF anexado.'],
         ['Saldo', resumo.saldo, 'Entradas menos saídas.'],
-        ['Lançamentos', resumo.qtd, 'Quantidade de registros considerados.'],
+        ['Lançamentos', resumo.qtd, 'Quantidade de registros no período.'],
         ['Ticket médio de entrada', resumo.ticketMedioEntrada, 'Entradas divididas pela quantidade de entradas.'],
         ['Melhor dia em entradas', resumo.melhorDia ? formatarData(resumo.melhorDia.data) : '—', resumo.melhorDia ? formatarBRL(resumo.melhorDia.entradas) : 'Sem entradas no período.'],
         ['Meta do período', resumo.meta ?? 'Sem meta', resumo.meta ? `${resumo.metaPercentual.toFixed(1)}% atingido; faltam ${formatarBRL(resumo.metaRestante)}.` : 'Cadastre uma meta para acompanhar.'],
@@ -192,17 +191,17 @@ export function gerarXlsxPowerBI(
       larguras: [24, 72],
       linhas: [
         ['Coluna', 'Significado'],
-        ['data', 'Data do lançamento em AAAA-MM-DD, pronta para relacionar com uma tabela de calendário no Power BI.'],
+        ['data', 'Data do lançamento em AAAA-MM-DD, pronta para filtrar e somar na planilha.'],
         ['valor', 'Valor sempre positivo do lançamento.'],
         ['valor_assinado', 'Entrada positiva e saída negativa; somar esta coluna dá o saldo.'],
-        ['entradas / saidas', 'Colunas separadas para medidas rápidas no Power BI.'],
+        ['entradas / saidas', 'Colunas separadas para somar entradas e saídas direto na planilha.'],
         ['forma_pagamento', 'Débito, Crédito, Pix ou Dinheiro.'],
         ['categoria / autor', 'Dimensões para filtros e gráficos.'],
         ['retroativo', 'Indica lançamento feito para um dia anterior da semana.'],
         ['comprovante', 'Sim/Não: saída com foto ou PDF anexado no site. O arquivo é privado e não vai link nesta exportação.'],
         ['comprovante_nome', 'Nome original do arquivo do comprovante, quando houver.'],
         ['tipo = Valores anteriores', 'Linha agregada mensal configurada pelo administrador para vendas ainda não lançadas no site. Filtre este tipo para separar da operação diária; some junto só para meta.'],
-        ['ValoresAnteriores (aba)', 'Detalhe mensal do valor manual, com valor configurado e valor considerado/rateado no período.'],
+        ['ValoresAnteriores (aba)', 'Detalhe mensal do valor manual, com valor configurado e valor que entra neste período (rateado quando parcial).'],
       ],
     },
   ];
@@ -370,6 +369,22 @@ class Pdf {
     if (borda) { this.cor(borda, true); this.atual.push('0.8 w'); }
     this.atual.push(`${cx + r} ${cy} m ${cx + r} ${cy + k} ${cx + k} ${cy + r} ${cx} ${cy + r} c ${cx - k} ${cy + r} ${cx - r} ${cy + k} ${cx - r} ${cy} c ${cx - r} ${cy - k} ${cx - k} ${cy - r} ${cx} ${cy - r} c ${cx + k} ${cy - r} ${cx + r} ${cy - k} ${cx + r} ${cy} c ${borda ? 'B' : 'f'}`);
   }
+  /** Fatia de pizza: ângulos em radianos a partir do topo, sentido horário. */
+  fatia(cx: number, cyTopo: number, r: number, inicio: number, fim: number, preenchimento: Cor) {
+    const cy = this.altura - cyTopo;
+    const ponto = (a: number): [number, number] => [cx + r * Math.sin(a), cy + r * Math.cos(a)];
+    this.cor(preenchimento);
+    this.cor(BRANCO, true);
+    this.atual.push('1.6 w');
+    const [x0, y0] = ponto(inicio);
+    let caminho = `${cx.toFixed(1)} ${cy.toFixed(1)} m ${x0.toFixed(1)} ${y0.toFixed(1)} l`;
+    const passos = Math.max(2, Math.ceil(Math.abs(fim - inicio) / 0.12));
+    for (let i = 1; i <= passos; i++) {
+      const [px, py] = ponto(inicio + ((fim - inicio) * i) / passos);
+      caminho += ` ${px.toFixed(1)} ${py.toFixed(1)} l`;
+    }
+    this.atual.push(`${caminho} h B`);
+  }
   imagemLogo(x: number, yTopo: number, w: number, h: number) {
     const y = this.altura - yTopo - h;
     this.atual.push(`q ${w.toFixed(1)} 0 0 ${h.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)} cm /Logo Do Q`);
@@ -408,50 +423,45 @@ function cabecalhoPdf(pdf: Pdf, dados: DadosPdfRelatorio, pagina: number) {
 }
 
 function cartaoKpi(pdf: Pdf, x: number, y: number, w: number, rotulo: string, valor: string, detalhe: string, corValor: Cor = PETROLEO, fundo: Cor = BRANCO) {
-  pdf.retangulo(x, y, w, 82, fundo, [0.894, 0.843, 0.749]);
+  pdf.retangulo(x, y, w, 88, fundo, [0.894, 0.843, 0.749]);
   pdf.linha(x + 16, y + 1, x + w - 16, y + 1, DOURADO, 1.2);
   pdf.texto(rotulo.toUpperCase(), x + 16, y + 24, 7.2, 'F2', DOURADO_ESCURO);
   pdf.texto(valor, x + 16, y + 52, valor.length > 14 ? 17 : 21, 'F3', corValor);
   pdf.textoQuebrado(detalhe, x + 16, y + 70, w - 30, 7.8, 'F1', MUTED, 10);
 }
 
-function graficoEvolucao(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: number, w: number, h: number) {
+function graficoEvolucaoPdf(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: number, w: number, h: number) {
   const r = dados.resumo;
   pdf.retangulo(x, y, w, h, BRANCO, [0.894, 0.843, 0.749]);
   pdf.texto('Evolução do período', x + 18, y + 28, 17, 'F3', PETROLEO);
-  pdf.textoQuebrado('Verde: entradas no site. Laranja sobre a barra: valores anteriores/fora do site. Vermelho: saídas. Linha azul: saldo dos lançamentos.', x + 18, y + 47, w - 36, 8.2, 'F1', MUTED, 11);
-  const gx = x + 34;
-  const gy = y + 78;
-  const gw = w - 58;
-  const gh = h - 112;
-  const max = Math.max(1, ...r.evolucao.flatMap((p) => [p.entradas + p.anteriores, p.saidas, Math.abs(p.saldo)]));
-  for (let i = 0; i <= 3; i++) {
-    const yy = gy + (gh / 3) * i;
-    pdf.linha(gx, yy, gx + gw, yy, [0.91, 0.875, 0.796], 0.5);
+  pdf.textoQuebrado('Verde entra no site, laranja sobre a barra é valor anterior, vermelho sai. É o mesmo gráfico da tela de Relatórios.', x + 18, y + 47, w - 36, 8.2, 'F1', MUTED, 11);
+  const pontos = r.evolucao;
+  const max = Math.max(1, ...pontos.flatMap((p) => [p.entradas + p.anteriores, p.saidas]));
+  const gx = x + 18;
+  const gw = w - 36;
+  const topo = y + 84;
+  const base = y + h - 52;
+  const alturaMax = (base - topo) / 2;
+  const zero = topo + alturaMax;
+  pdf.linha(gx, zero, gx + gw, zero, [0.894, 0.843, 0.749], 0.8);
+  if (!pontos.length) {
+    pdf.texto('Sem movimento neste recorte.', gx, zero - 8, 9, 'F1', MUTED);
+    return;
   }
-  const passo = gw / Math.max(1, r.evolucao.length);
-  const larguraBarra = Math.max(2, Math.min(13, passo * 0.28));
-  const pontosSaldo: [number, number][] = [];
-  r.evolucao.forEach((p, i) => {
+  const passo = gw / pontos.length;
+  const larguraBarra = Math.max(1.5, Math.min(14, passo * 0.3));
+  pontos.forEach((p, i) => {
     const centro = gx + passo * i + passo / 2;
-    const base = gy + gh;
-    const zero = gy + gh / 2;
-    const he = (p.entradas / max) * (gh / 2);
-    const ha = (p.anteriores / max) * (gh / 2);
-    const hs = (p.saidas / max) * (gh / 2);
-    if (he > 0) pdf.retangulo(centro - larguraBarra - 1, zero - he, larguraBarra, he, VERDE);
-    if (ha > 0) pdf.retangulo(centro - larguraBarra - 1, zero - he - ha, larguraBarra, ha, LARANJA);
-    if (hs > 0) pdf.retangulo(centro + 1, zero, larguraBarra, hs, VERMELHO);
-    const ySaldo = zero - (p.saldo / max) * (gh / 2);
-    pontosSaldo.push([centro, ySaldo]);
-    if (r.evolucao.length <= 16 || i % Math.ceil(r.evolucao.length / 12) === 0) {
-      pdf.texto(p.rotulo, centro, base + 17, 7, 'F1', MUTED, 'centro');
-    }
+    const he = (p.entradas / max) * alturaMax;
+    const ha = (p.anteriores / max) * alturaMax;
+    const hs = (p.saidas / max) * alturaMax;
+    if (he > 0) pdf.retangulo(centro - larguraBarra - 0.5, zero - he, larguraBarra, he, VERDE);
+    if (ha > 0) pdf.retangulo(centro - larguraBarra - 0.5, zero - he - ha, larguraBarra, ha, LARANJA);
+    if (hs > 0) pdf.retangulo(centro + 0.5, zero, larguraBarra, hs, VERMELHO);
+    const mostrar = pontos.length <= 16 || i % Math.ceil(pontos.length / 12) === 0;
+    if (mostrar) pdf.texto(p.rotulo, centro, base + 16, 7, 'F1', MUTED, 'centro');
   });
-  for (let i = 1; i < pontosSaldo.length; i++) {
-    pdf.linha(pontosSaldo[i - 1][0], pontosSaldo[i - 1][1], pontosSaldo[i][0], pontosSaldo[i][1], AZUL, 1.6);
-  }
-  pontosSaldo.forEach(([px, py]) => pdf.circulo(px, py, 2.2, AZUL));
+  pdf.textoQuebrado('Saldo dos lançamentos: ' + formatarBRL(r.saldo) + (r.saldo >= 0 ? ' (sobrou no período).' : ' (saiu mais do que entrou).'), gx, y + h - 16, gw, 8.5, 'F1', MUTED, 11);
 }
 
 function barrasHorizontais(pdf: Pdf, titulo: string, explicacao: string, grupos: GrupoBI[], x: number, y: number, w: number, h: number, limite = 6) {
@@ -480,7 +490,7 @@ function tabelaResumoPdf(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: numbe
     ['Indicador', 'Valor', 'Leitura rápida'],
     ['Entradas no site', formatarBRL(r.entradasSite), `${r.qtdEntradas} entrada(s) lançada(s)`],
     ['Valores anteriores', formatarBRL(r.valoresAnteriores), 'Fora do site; entra só na meta'],
-    ['Considerado p/ meta', formatarBRL(r.entradasConsideradas), 'Site + valores anteriores'],
+    ['Total p/ meta', formatarBRL(r.entradasConsideradas), 'Site + valores anteriores'],
     ['Saídas', formatarBRL(r.saidas), `${r.qtdSaidas} saída(s) · ${r.qtdSaidasComComprovante} com comprovante`],
     ['Saldo lançamentos', formatarBRL(r.saldo), r.saldo >= 0 ? 'Sobrou no período' : 'Saiu mais do que entrou'],
     ['Ticket médio', formatarBRL(r.ticketMedioEntrada), 'Média por entrada no site'],
@@ -510,13 +520,15 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
   pdf.textoQuebrado(dados.filtrosTexto.length > 300 ? `${dados.filtrosTexto.slice(0, 297)}…` : dados.filtrosTexto, 42, 143, 720, 9, 'F1', MUTED, 12);
 
   const yKpi = 168;
-  const wKpi = 176;
-  cartaoKpi(pdf, 42, yKpi, wKpi, 'Entradas no site', formatarBRL(r.entradasSite), r.valoresAnteriores > 0 ? `+ ${formatarBRL(r.valoresAnteriores)} anteriores = ${formatarBRL(r.entradasConsideradas)} p/ meta` : `${r.qtdEntradas} entrada(s) no período`, VERDE);
-  cartaoKpi(pdf, 232, yKpi, wKpi, 'Saídas', formatarBRL(r.saidas), `${r.qtdSaidas} saída(s) · ${r.qtdSaidasComComprovante} com comprovante`, VERMELHO);
-  cartaoKpi(pdf, 422, yKpi, wKpi, 'Saldo lançamentos', formatarBRL(r.saldo), r.saldo >= 0 ? 'Entradas do site menos saídas' : 'Atenção: saldo negativo', BRANCO, PETROLEO);
-  cartaoKpi(pdf, 612, yKpi, 188, 'Ticket médio', formatarBRL(r.ticketMedioEntrada), `${r.qtd} lançamento(s) no total`, PETROLEO);
+  const wKpi = 142;
+  const passoKpi = wKpi + 12;
+  cartaoKpi(pdf, 42, yKpi, wKpi, 'Entradas no site', formatarBRL(r.entradasSite), r.valoresAnteriores > 0 ? `+ ${formatarBRL(r.valoresAnteriores)} anteriores p/ meta` : `${r.qtdEntradas} entrada(s)`, VERDE);
+  cartaoKpi(pdf, 42 + passoKpi, yKpi, wKpi, 'Saídas', formatarBRL(r.saidas), `${r.qtdSaidas} saída(s) · ${r.qtdSaidasComComprovante} c/ comprovante`, VERMELHO);
+  cartaoKpi(pdf, 42 + passoKpi * 2, yKpi, wKpi, 'Saldo', formatarBRL(r.saldo), r.saldo >= 0 ? 'Entradas menos saídas' : 'Atenção: saldo negativo', BRANCO, PETROLEO);
+  cartaoKpi(pdf, 42 + passoKpi * 3, yKpi, wKpi, 'Lançamentos', String(r.qtd), `${r.qtdEntradas} entrada(s) · ${r.qtdSaidas} saída(s)`, PETROLEO);
+  cartaoKpi(pdf, 42 + passoKpi * 4, yKpi, wKpi + 4, 'Ticket médio', formatarBRL(r.ticketMedioEntrada), 'Média por entrada no site', PETROLEO);
 
-  graficoEvolucao(pdf, dados, 42, 272, 500, 278);
+  graficoEvolucaoPdf(pdf, dados, 42, 272, 500, 278);
   barrasHorizontais(
     pdf,
     'Formas de pagamento',
@@ -533,10 +545,9 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
   cabecalhoPdf(pdf, dados, 2);
   pdf.texto('Detalhes que ajudam', 42, 122, 25, 'F3', PETROLEO);
   pdf.texto('a decidir', 286, 122, 25, 'F4', DOURADO_ESCURO);
-  pdf.textoQuebrado('Categoria mostra o tipo de movimento. Dia da semana ajuda a enxergar ritmo de venda. Autor mostra quem registrou mais entradas.', 42, 143, 730, 9, 'F1', MUTED, 12);
+  pdf.textoQuebrado('Categoria mostra o tipo de movimento que mais trouxe entradas no período.', 42, 143, 730, 9, 'F1', MUTED, 12);
 
-  barrasHorizontais(pdf, 'Categorias', 'Entradas por categoria, da maior para a menor.', r.porCategoria, 42, 174, 366, 218, 6);
-  barrasHorizontais(pdf, 'Dias da semana', 'Entradas somadas por dia da semana no período.', r.porDiaSemana, 424, 174, 376, 218, 7);
+  barrasHorizontais(pdf, 'Categorias', 'Entradas por categoria, da maior para a menor.', r.porCategoria, 42, 174, 758, 218, 6);
   tabelaResumoPdf(pdf, dados, 42, 410, 500);
 
   pdf.retangulo(558, 410, 242, 178, PETROLEO, DOURADO);
@@ -566,6 +577,346 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
     pdf.textoQuebrado('Cadastre uma meta mensal ou anual para acompanhar o progresso aqui.', 578, 510, 202, 9, 'F1', [0.941, 0.898, 0.824], 12);
   }
   pdf.textoQuebrado('Melhor dia em entradas: ' + (r.melhorDia ? `${formatarData(r.melhorDia.data)} · ${formatarBRL(r.melhorDia.entradas)}` : 'sem entradas no período.'), 578, 570, 202, 8.5, 'F1', [0.941, 0.898, 0.824], 11);
+
+  return pdf.finalizar();
+}
+
+// ---------- PDF administrativo montável (Área do Administrador) ----------
+// Relatório formal, no padrão visual da casa, só com as seções escolhidas:
+// Caixa, Entradas e saídas (detalhe), Boletos e Caixa físico.
+
+import {
+  ROTULO_STATUS,
+  resumirBoletos,
+  statusBoleto,
+  type Boleto,
+} from './boletos';
+import { hojeBahia, rotuloForma } from './caixa';
+
+export interface SecoesPdfAdministrador {
+  caixa: boolean;
+  entradasSaidas: boolean;
+  boletos: boolean;
+  caixaFisico: boolean;
+}
+
+export interface LinhaLancamentoPdf {
+  data: string;
+  descricao: string;
+  categoria: string;
+  forma: string;
+  tipo: 'entrada' | 'saida';
+  valor: number;
+  autor: string;
+}
+
+export interface DadosPdfAdministrador {
+  periodoTitulo: string;
+  periodoInicio: string;
+  periodoFim: string;
+  geradoEm: Date;
+  secoes: SecoesPdfAdministrador;
+  resumo?: ResumoBI | null;
+  lancamentos?: LinhaLancamentoPdf[];
+  boletos?: Boleto[];
+  /** true: lista todos os boletos; false: só vencimento/pagamento no período. */
+  boletosTodos?: boolean;
+  caixaFisico?: ResumoCaixaFisicoRelatorio | null;
+}
+
+const AMARELO_ESCURO: Cor = [0.706, 0.325, 0.035];
+const CINZA_STATUS: Cor = [0.392, 0.455, 0.545];
+
+function cortarTexto(texto: string, max: number): string {
+  const limpo = texto.replace(/\s+/g, ' ').trim();
+  return limpo.length > max ? `${limpo.slice(0, Math.max(1, max - 1))}…` : limpo;
+}
+
+export function gerarPdfAdministrador(dados: DadosPdfAdministrador): Blob {
+  const pdf = new Pdf();
+  const hoje = hojeBahia(dados.geradoEm);
+  let pagina = 0;
+  let y = 0;
+
+  const cabecalho = () => {
+    pagina += 1;
+    pdf.novaPagina();
+    pdf.retangulo(0, 0, pdf.largura, 82, PETROLEO);
+    pdf.imagemLogo(30, 8, 238, 66);
+    pdf.texto('RELATÓRIO ADMINISTRATIVO · ÍON ELECTRIC', 286, 58, 7.5, 'F2', [0.851, 0.788, 0.655]);
+    pdf.texto(cortarTexto(dados.periodoTitulo, 42), 800, 35, 15, 'F3', BRANCO, 'direita');
+    pdf.texto(`Gerado em ${formatarDataHora(dados.geradoEm.toISOString())}`, 800, 56, 8.5, 'F1', [0.851, 0.788, 0.655], 'direita');
+    pdf.texto(`Página ${pagina}`, 800, 574, 8, 'F1', MUTED, 'direita');
+    pdf.texto('Íon Electric · Materiais Elétricos, Hidráulicos e Ferramentas', 42, 574, 8, 'F1', MUTED);
+    y = 116;
+  };
+  const garantir = (altura: number) => {
+    if (y + altura > 548) cabecalho();
+  };
+  const tituloSecao = (numero: number, titulo: string, explicacao: string) => {
+    garantir(124);
+    pdf.texto(`${numero}. ${titulo}`, 42, y + 22, 21, 'F3', PETROLEO);
+    pdf.linha(42, y + 32, 800, y + 32, DOURADO, 1.1);
+    const usado = pdf.textoQuebrado(explicacao, 42, y + 48, 758, 8.6, 'F1', MUTED, 11);
+    y += 52 + usado;
+  };
+  // Tabela formal paginada: cabeçalho petróleo, linhas alternadas, totais.
+  const tabela = (
+    cabecalhos: string[],
+    larguras: number[],
+    linhas: { celulas: string[]; cor?: Cor; negrito?: boolean }[],
+    alinhamentos: ('esquerda' | 'centro' | 'direita')[],
+  ) => {
+    const x0 = 42;
+    const desenharCabecalho = () => {
+      garantir(30);
+      pdf.retangulo(x0, y, 758, 22, PETROLEO);
+      let x = x0;
+      cabecalhos.forEach((h, i) => {
+        const ax = alinhamentos[i] === 'direita' ? x + larguras[i] - 14 : alinhamentos[i] === 'centro' ? x + larguras[i] / 2 : x + 8;
+        pdf.texto(h.toUpperCase(), ax, y + 15, 6.8, 'F2', BRANCO, alinhamentos[i]);
+        x += larguras[i];
+      });
+      y += 22;
+    };
+    desenharCabecalho();
+    if (!linhas.length) {
+      garantir(24);
+      pdf.retangulo(x0, y, 758, 24, BRANCO, [0.894, 0.843, 0.749]);
+      pdf.texto('Sem registros neste recorte.', x0 + 10, y + 16, 9, 'F1', MUTED);
+      y += 32;
+      return;
+    }
+    linhas.forEach((linha, indice) => {
+      if (y + 21 > 548) {
+        cabecalho();
+        desenharCabecalho();
+      }
+      const fundo = linha.negrito ? BEGE : indice % 2 === 1 ? [0.976, 0.953, 0.894] as Cor : BRANCO;
+      pdf.retangulo(x0, y, 758, 21, fundo, [0.925, 0.882, 0.788], 0.4);
+      let x = x0;
+      linha.celulas.forEach((celula, i) => {
+        const ax = alinhamentos[i] === 'direita' ? x + larguras[i] - 14 : alinhamentos[i] === 'centro' ? x + larguras[i] / 2 : x + 8;
+        pdf.texto(celula, ax, y + 14.5, 8.6, linha.negrito ? 'F2' : 'F1', linha.cor ?? TEXTO, alinhamentos[i]);
+        x += larguras[i];
+      });
+      y += 21;
+    });
+    y += 10;
+  };
+
+  const incluidas: string[] = [];
+  if (dados.secoes.caixa) incluidas.push('Caixa');
+  if (dados.secoes.entradasSaidas) incluidas.push('Entradas e saídas');
+  if (dados.secoes.boletos) incluidas.push('Boletos');
+  if (dados.secoes.caixaFisico) incluidas.push('Caixa físico');
+
+  // Capa/resumo formal
+  cabecalho();
+  pdf.texto('Relatório administrativo', 42, y + 30, 30, 'F3', PETROLEO);
+  pdf.textoQuebrado(
+    `Íon Electric · Caixa da Loja. Período de ${formatarData(dados.periodoInicio)} a ${formatarData(dados.periodoFim)} (${dados.periodoTitulo}). ` +
+    `Seções incluídas: ${incluidas.join(', ') || 'nenhuma'}. Documento gerado pelo sistema da loja para conferência administrativa e contábil.`,
+    42, y + 56, 758, 10, 'F1', MUTED, 14,
+  );
+  y += 104;
+
+  const r = dados.resumo ?? null;
+  const boletosLista = (dados.boletos ?? []).filter((b) => dados.boletosTodos !== false
+    || (b.vencimento >= dados.periodoInicio && b.vencimento <= dados.periodoFim)
+    || (b.pago_em !== null && b.pago_em >= dados.periodoInicio && b.pago_em <= dados.periodoFim));
+  const resumoB = resumirBoletos(boletosLista, hoje);
+
+  const linhasResumo: { celulas: string[]; negrito?: boolean }[] = [];
+  if (dados.secoes.caixa && r) {
+    linhasResumo.push(
+      { celulas: ['Entradas no site', formatarBRL(r.entradasSite), `${r.qtdEntradas} entrada(s)`] },
+      ...(r.valoresAnteriores > 0
+        ? [{ celulas: ['Valores anteriores (fora do site)', formatarBRL(r.valoresAnteriores), 'Entram só na meta'] }]
+        : []),
+      { celulas: ['Saídas', formatarBRL(r.saidas), `${r.qtdSaidas} saída(s) · ${r.qtdSaidasComComprovante} com comprovante`] },
+      { celulas: ['Saldo do período', formatarBRL(r.saldo), r.saldo >= 0 ? 'Entradas menos saídas' : 'Saiu mais do que entrou'], negrito: true },
+    );
+  }
+  if (dados.secoes.boletos) {
+    linhasResumo.push(
+      { celulas: ['Boletos já pagos', formatarBRL(resumoB.totalPago), `${resumoB.qtdPaga} boleto(s)`] },
+      { celulas: ['Boletos a pagar', formatarBRL(resumoB.totalAPagar), `${resumoB.qtdAPagar} em aberto · ${formatarBRL(resumoB.totalAtrasado)} atrasado`], negrito: true },
+    );
+  }
+  if (dados.secoes.caixaFisico && dados.caixaFisico) {
+    linhasResumo.push({
+      celulas: ['Caixa físico (gaveta agora)', formatarBRL(dados.caixaFisico.total), 'Valor à parte, fora do saldo do período'],
+    });
+  }
+  if (linhasResumo.length) {
+    pdf.texto('Resumo executivo', 42, y + 18, 17, 'F3', PETROLEO);
+    y += 30;
+    tabela(['Indicador', 'Valor', 'Observação'], [330, 170, 258], linhasResumo, ['esquerda', 'direita', 'esquerda']);
+  }
+
+  let numero = 0;
+
+  if (dados.secoes.caixa) {
+    numero += 1;
+    tituloSecao(numero, 'Caixa', 'Entradas, saídas e saldo dos lançamentos do período, com a participação de cada forma de pagamento e categoria.');
+    if (r) {
+      const wKpi = 182;
+      garantir(100);
+      cartaoKpi(pdf, 42, y, wKpi, 'Entradas no site', formatarBRL(r.entradasSite), `${r.qtdEntradas} entrada(s)`, VERDE);
+      cartaoKpi(pdf, 42 + (wKpi + 10), y, wKpi, 'Saídas', formatarBRL(r.saidas), `${r.qtdSaidas} saída(s)`, VERMELHO);
+      cartaoKpi(pdf, 42 + (wKpi + 10) * 2, y, wKpi, 'Saldo', formatarBRL(r.saldo), 'Entradas menos saídas', BRANCO, PETROLEO);
+      cartaoKpi(pdf, 42 + (wKpi + 10) * 3, y, wKpi - 8, 'Ticket médio', formatarBRL(r.ticketMedioEntrada), 'Média por entrada', PETROLEO);
+      y += 102;
+      pdf.texto('Por forma de pagamento', 42, y + 16, 14, 'F3', PETROLEO);
+      y += 26;
+      tabela(
+        ['Forma', 'Entradas', 'Saídas', 'Saldo', 'Lançamentos'],
+        [220, 150, 150, 150, 88],
+        r.porForma.filter((g) => g.qtd > 0 || g.entradas > 0).map((g) => ({
+          celulas: [cortarTexto(g.rotulo, 34), formatarBRL(g.entradas), formatarBRL(g.saidas), formatarBRL(g.saldo), String(g.qtd)],
+        })),
+        ['esquerda', 'direita', 'direita', 'direita', 'centro'],
+      );
+      pdf.texto('Por categoria', 42, y + 16, 14, 'F3', PETROLEO);
+      y += 26;
+      tabela(
+        ['Categoria', 'Entradas', 'Saídas', 'Saldo', 'Lançamentos'],
+        [220, 150, 150, 150, 88],
+        r.porCategoria.map((g) => ({
+          celulas: [cortarTexto(g.rotulo, 34), formatarBRL(g.entradas), formatarBRL(g.saidas), formatarBRL(g.saldo), String(g.qtd)],
+        })),
+        ['esquerda', 'direita', 'direita', 'direita', 'centro'],
+      );
+      if (r.meta) {
+        garantir(30);
+        pdf.textoQuebrado(
+          `Meta do período: ${formatarBRL(r.meta)} · total p/ meta ${formatarBRL(r.entradasConsideradas)} (${r.metaPercentual.toFixed(1).replace('.', ',')}%) · ` +
+          (r.metaAtingida ? 'meta atingida.' : `faltam ${formatarBRL(r.metaRestante)}.`),
+          42, y + 12, 758, 9.5, 'F2', PETROLEO, 13,
+        );
+        y += 30;
+      }
+    } else {
+      garantir(24);
+      pdf.texto('Sem dados de caixa neste período.', 42, y + 14, 9.5, 'F1', MUTED);
+      y += 28;
+    }
+  }
+
+  if (dados.secoes.entradasSaidas) {
+    numero += 1;
+    const lancamentos = [...(dados.lancamentos ?? [])].sort((a, b) => a.data.localeCompare(b.data));
+    const totalEntradas = lancamentos.filter((l) => l.tipo === 'entrada').reduce((s, l) => s + l.valor, 0);
+    const totalSaidas = lancamentos.filter((l) => l.tipo === 'saida').reduce((s, l) => s + l.valor, 0);
+    tituloSecao(
+      numero,
+      'Entradas e saídas',
+      `Detalhe de ${lancamentos.length} lançamento(s) do período, em ordem de data, para conferência com a contabilidade.`,
+    );
+    tabela(
+      ['Data', 'Descrição', 'Categoria', 'Forma', 'Tipo', 'Valor'],
+      [82, 262, 140, 92, 72, 110],
+      [
+        ...lancamentos.map((l) => ({
+          celulas: [
+            formatarData(l.data),
+            cortarTexto(l.descricao || '—', 46),
+            cortarTexto(l.categoria, 24),
+            rotuloForma(l.forma),
+            l.tipo === 'entrada' ? 'Entrada' : 'Saída',
+            `${l.tipo === 'entrada' ? '+' : '-'} ${formatarBRL(l.valor)}`,
+          ],
+          cor: l.tipo === 'entrada' ? VERDE : VERMELHO,
+        })),
+        { celulas: ['', 'Total de entradas', '', '', '', formatarBRL(totalEntradas)], negrito: true },
+        { celulas: ['', 'Total de saídas', '', '', '', formatarBRL(totalSaidas)], negrito: true },
+        { celulas: ['', 'Saldo (entradas - saídas)', '', '', '', formatarBRL(totalEntradas - totalSaidas)], negrito: true },
+      ],
+      ['centro', 'esquerda', 'esquerda', 'centro', 'centro', 'direita'],
+    );
+  }
+
+  if (dados.secoes.boletos) {
+    numero += 1;
+    tituloSecao(
+      numero,
+      'Boletos',
+      dados.boletosTodos === false
+        ? 'Boletos com vencimento ou pagamento dentro do período, com fornecedor, categoria, vencimento e situação.'
+        : 'Todos os boletos cadastrados, com fornecedor, categoria, vencimento e situação na data de geração.',
+    );
+    const corStatus = (b: Boleto): Cor => {
+      const s = statusBoleto(b, hoje);
+      return s === 'atrasado' ? VERMELHO : s === 'vencendo' ? AMARELO_ESCURO : s === 'pago' ? CINZA_STATUS : VERDE;
+    };
+    tabela(
+      ['Boleto', 'Fornecedor', 'Categoria', 'Vencimento', 'Situação', 'Valor'],
+      [190, 170, 130, 92, 86, 90],
+      [
+        ...boletosLista.map((b) => ({
+          celulas: [
+            cortarTexto(
+              `${b.material || b.nome}${b.parcela_total ? ` (${b.parcela_numero}/${b.parcela_total})` : ''}`,
+              32,
+            ),
+            cortarTexto(b.fornecedor || '—', 28),
+            cortarTexto(b.categoria || '—', 20),
+            formatarData(b.vencimento),
+            b.pago_em ? `Pago ${formatarData(b.pago_em).slice(0, 5)}` : ROTULO_STATUS[statusBoleto(b, hoje)],
+            formatarBRL(b.valor),
+          ],
+          cor: corStatus(b),
+        })),
+        { celulas: ['Total já pago', '', '', '', `${resumoB.qtdPaga} boleto(s)`, formatarBRL(resumoB.totalPago)], negrito: true },
+        { celulas: ['Total a pagar', '', '', '', `${resumoB.qtdAPagar} em aberto`, formatarBRL(resumoB.totalAPagar)], negrito: true },
+        ...(resumoB.qtdAtrasada > 0
+          ? [{ celulas: ['Do qual atrasado', '', '', '', `${resumoB.qtdAtrasada} boleto(s)`, formatarBRL(resumoB.totalAtrasado)], negrito: true }]
+          : []),
+      ],
+      ['esquerda', 'esquerda', 'esquerda', 'centro', 'centro', 'direita'],
+    );
+  }
+
+  if (dados.secoes.caixaFisico) {
+    numero += 1;
+    tituloSecao(numero, 'Caixa físico', 'Dinheiro físico na gaveta no momento da geração, denominação por denominação. Valor à parte do saldo do período.');
+    const cf = dados.caixaFisico;
+    if (cf) {
+      tabela(
+        ['Denominação', 'Tipo', 'Quantidade', 'Subtotal'],
+        [300, 150, 140, 168],
+        [
+          ...cf.itens.filter((i) => i.quantidade > 0).map((i) => ({
+            celulas: [i.rotulo, i.tipo === 'nota' ? 'Nota' : 'Moeda', String(i.quantidade), formatarBRL(i.subtotal)],
+          })),
+          { celulas: ['Total em notas', '', '', formatarBRL(cf.totalNotas)], negrito: true },
+          { celulas: ['Total em moedas', '', '', formatarBRL(cf.totalMoedas)], negrito: true },
+          { celulas: ['Total na gaveta', '', '', formatarBRL(cf.total)], negrito: true },
+        ],
+        ['esquerda', 'centro', 'centro', 'direita'],
+      );
+      garantir(24);
+      pdf.textoQuebrado(
+        cf.ultimoAjusteEm
+          ? `Última contagem: ${formatarDataHora(cf.ultimoAjusteEm)}${cf.ultimoAjustePor ? ` · ${cf.ultimoAjustePor}` : ''}.`
+          : 'Ainda sem contagem de abertura registrada.',
+        42, y + 10, 758, 8.6, 'F1', MUTED, 11,
+      );
+      y += 24;
+    } else {
+      garantir(24);
+      pdf.texto('Não foi possível ler o caixa físico agora.', 42, y + 14, 9.5, 'F1', MUTED);
+      y += 28;
+    }
+  }
+
+  garantir(36);
+  pdf.linha(42, y + 8, 800, y + 8, DOURADO, 0.8);
+  pdf.textoQuebrado(
+    'Documento gerado automaticamente pelo sistema Caixa da Loja da Íon Electric. Confira os valores com os lançamentos e comprovantes antes de usar para fins contábeis ou fiscais.',
+    42, y + 24, 758, 8, 'F4', MUTED, 10,
+  );
 
   return pdf.finalizar();
 }

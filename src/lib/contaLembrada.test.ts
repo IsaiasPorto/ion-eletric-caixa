@@ -29,7 +29,7 @@ describe('e-mail lembrado neste aparelho', () => {
   it('valida formato e inicial do bonequinho', () => {
     expect(emailValido('a@b.com')).toBe(true);
     expect(emailValido('a@b')).toBe(false);
-    expect(inicialDoEmail('pessoa@exemplo.com')).toBe('P');
+    expect(inicialDoEmail('isaias@exemplo.com')).toBe('I');
     expect(inicialDoEmail('@exemplo.com')).toBe('?');
   });
 });

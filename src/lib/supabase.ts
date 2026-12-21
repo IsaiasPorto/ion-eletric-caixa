@@ -27,6 +27,8 @@ const segredo = typeof window !== 'undefined' ? segredoDispositivo() : null;
 const RPCS_SOMENTE_LEITURA = [
   '/rest/v1/rpc/resumo_lancamentos',
   '/rest/v1/rpc/existe_admin',
+  '/rest/v1/rpc/eh_admin_maximo',
+  '/rest/v1/rpc/eh_usuario_admin_maximo',
   '/rest/v1/rpc/status_acesso_dispositivo',
   '/rest/v1/rpc/listar_pessoas_dispositivo',
   '/rest/v1/rpc/listar_acessos_dispositivo',
@@ -43,7 +45,8 @@ const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)
 /**
  * Fetch com timeout e repetição curta apenas para leituras.
  *
- * Motivo (2026-12-16): o servidor do banco pode oscilar. Uma falha transitória de rede, um 502/503 ou um bloqueio anti-bot
+ * Motivo (2026-12-16): o banco antigo ficava atrás do Cloudflare do Lovable
+ * Cloud. Uma falha transitória de rede, um 502/503 ou um bloqueio anti-bot
  * momentâneo faz o navegador lançar "Failed to fetch" e o app mostrava
  * "Sem conexão" na primeira falha, mesmo com a internet funcionando.
  * Repetir a leitura 2 vezes com espera crescente absorve a oscilação sem

@@ -20,7 +20,7 @@ export type GrupoAuditoria = 'todos' | 'logins' | 'lancamentos' | 'acessos' | 'a
 
 export function grupoDaAcao(acao: string): Exclude<GrupoAuditoria, 'todos'> {
   if (acao === 'login') return 'logins';
-  if (acao.startsWith('lancamento_') || acao.startsWith('comprovante_')) return 'lancamentos';
+  if (acao.startsWith('lancamento_') || acao.startsWith('comprovante_') || acao.startsWith('caixa_fisico_')) return 'lancamentos';
   if (acao.startsWith('acesso_') || acao.startsWith('papel_')) return 'acessos';
   return 'alteracoes';
 }
@@ -54,6 +54,25 @@ const ROTULOS: Record<string, string> = {
   acesso_revogado: 'Aparelho revogado',
   acesso_expirado: 'Autorização vencida',
   acesso_apagado: 'Autorização apagada da lista',
+  caixa_fisico_entrada: 'Caixa físico · entrada',
+  caixa_fisico_retirada: 'Caixa físico · retirada',
+  caixa_fisico_troco: 'Caixa físico · troco',
+  caixa_fisico_ajuste: 'Caixa físico · contagem ajustada',
+  caixa_fisico_correcao: 'Caixa físico · correção',
+  caixa_fisico_estorno: 'Caixa físico · estorno',
+  boleto_criado: 'Boleto cadastrado',
+  boleto_editado: 'Boleto editado',
+  boleto_pago: 'Boleto pago',
+  boleto_reaberto: 'Boleto reaberto',
+  boleto_excluido: 'Boleto excluído',
+  materiais_loja_criado: 'Material cadastrado',
+  materiais_loja_alterado: 'Material alterado',
+  materiais_loja_excluido: 'Material excluído',
+  lista_faltas_criado: 'Falta anotada',
+  lista_faltas_alterado: 'Falta alterada',
+  lista_faltas_excluido: 'Falta excluída',
+  falta_comprada: 'Falta comprada',
+  falta_reaberta: 'Falta reaberta',
 };
 
 export function rotuloAcao(acao: string): string {

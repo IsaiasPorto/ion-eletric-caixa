@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FORMAS,
-  baixarArquivo,
+  diaDaSemanaCurto,
   formatarBRL,
   formatarData,
-  gerarCsv,
   hojeBahia,
+  nomeMes,
   partesData,
   rotuloForma,
+  somar,
+  type Totais,
 } from './lib/caixa';
 import {
   calcularBI,
-  gerarCsvPowerBI,
   linhasPowerBI,
   periodoPreset,
   type GrupoBI,
@@ -20,21 +21,23 @@ import {
 } from './lib/bi';
 import { baixarBlob, gerarPdfRelatorio, gerarXlsxPowerBI } from './lib/exportacao';
 import {
-  ROTULOS_FORMATO,
   resolverPeriodoExportacao,
   sufixoArquivoPeriodo,
   type EscolhaPeriodoExportacao,
-  type FormatoExportacao,
   type OpcaoPeriodoExportacao,
 } from './lib/exportacaoPeriodo';
 import { ValorAnimado, ValorBRL, ValorPercentual } from './lib/valorAnimado';
 import { Carrossel } from './lib/Carrossel';
+import { useTravarRolagemFundo } from './lib/rolagem';
+import { ListaLancamentos, TotaisNo } from './App';
 import {
   exportarLancamentos,
+  listarFechamentos,
   listarMetas,
   listarVendasAnterioresPeriodo,
-  paraCsv,
   type Categoria,
+  type Eu,
+  type Fechamento,
   type Lancamento,
   type Meta,
   type Pessoa,
@@ -46,8 +49,40 @@ interface Props {
   pessoas: Pessoa[];
   nomeCategoria: (id: string) => string;
   nomePessoa: (id: string | null) => string;
+  eu: Eu;
   avisar: (texto: string, erro?: boolean) => void;
+  recarregar: () => Promise<void>;
 }
+
+type VisaoRelatorios = 'resumo' | 'agrupado' | 'lancamentos';
+
+// Exports enxutos (avaliação 2026-12-17, item 7): só PDF para mostrar e
+// planilha Excel (.xlsx) para o contador. Word, CSV Power BI e CSV
+// detalhado saíram da tela; as funções internas de planilha/PDF ficam.
+type FormatoRelatorio = 'pdf' | 'planilha';
+const ROTULOS_FORMATO_RELATORIO: Record<FormatoRelatorio, string> = {
+  pdf: 'PDF',
+  planilha: 'Planilha Excel (.xlsx)',
+};
+
+/**
+ * Aposentadoria dos "valores anteriores" (avaliação 2026-12-17, item 13):
+ * eles foram um remendo para o mês em que o site começou no meio. A tela
+ * de Relatórios mostra até 31/01/2027; depois disso some da tela (KPIs,
+ * gráficos, meta e tabela), sem apagar os dados nem a tabela no banco —
+ * o histórico continua exportável e o cadastro em Configurações segue lá
+ * para conferência.
+ */
+export const DATA_FIM_VALORES_ANTERIORES_UI = '2027-01-31';
+export function valoresAnterioresVisiveis(hoje: string): boolean {
+  return hoje <= DATA_FIM_VALORES_ANTERIORES_UI;
+}
+
+const VISOES: { valor: VisaoRelatorios; rotulo: string }[] = [
+  { valor: 'resumo', rotulo: 'Resumo' },
+  { valor: 'agrupado', rotulo: 'Agrupado' },
+  { valor: 'lancamentos', rotulo: 'Lançamentos' },
+];
 
 const PRESETS: { valor: PresetPeriodo; rotulo: string; rotuloCurto?: string }[] = [
   { valor: 'dia', rotulo: 'Dia' },
@@ -68,7 +103,11 @@ const CORES_FORMA: Record<string, string> = {
 };
 const CORES_GRAFICO = ['#f97316', '#06b6d4', '#16a34a', '#2563eb', '#9333ea', '#ec4899', '#eab308'];
 
-export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePessoa, avisar }: Props) {
+// Relatórios é a casa única dos números: um só filtro (período, texto,
+// tipo, forma, categoria, autor) e um só conjunto de dados alimentam três
+// jeitos de olhar — Resumo (números e gráficos), Agrupado (mês → dia, só
+// totais) e Lançamentos (a lista da busca). Nada se repete em três telas.
+export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePessoa, eu, avisar, recarregar }: Props) {
   const hoje = hojeBahia();
   const [preset, setPreset] = useState<PresetPeriodo>('mes');
   const [referencia, setReferencia] = useState(hoje);
@@ -77,16 +116,23 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
   const [forma, setForma] = useState('');
   const [categoria, setCategoria] = useState('');
   const [autor, setAutor] = useState('');
+  const [texto, setTexto] = useState('');
+  const [tipo, setTipo] = useState('');
+  const [visao, setVisao] = useState<VisaoRelatorios>('resumo');
+  const [diaFoco, setDiaFoco] = useState<string | null>(null);
+  const [pagina, setPagina] = useState(1);
+  const [mesesAbertos, setMesesAbertos] = useState<Set<string> | null>(null);
   // Snapshot do que está na tela: ao trocar período/filtro, o relatório
   // anterior continua visível (só esmaecido) até o novo chegar. Sem isso o
   // conteúdo colapsava para um "Preparando..." baixinho, a página encolhia
   // e o navegador puxava a rolagem para o topo (o glitch do vídeo).
   const [exibido, setExibido] = useState<{
     linhas: Lancamento[]; metas: Meta[]; vendasAnteriores: VendaAnterior[]; periodo: PeriodoBI; filtrosTexto: string; chave: string;
+    fechamentos: Fechamento[];
   } | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [exportando, setExportando] = useState('');
-  const [folhaExportacao, setFolhaExportacao] = useState<{ formato: FormatoExportacao; escolha: EscolhaPeriodoExportacao } | null>(null);
+  const [folhaExportacao, setFolhaExportacao] = useState<{ formato: FormatoRelatorio; escolha: EscolhaPeriodoExportacao } | null>(null);
   const gatilhoExportacaoRef = useRef<HTMLElement | null>(null);
   const [erroCarga, setErroCarga] = useState(false);
   const cargaRef = useRef(0);
@@ -104,7 +150,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
     const anoInicio = partesData(periodoAlvo.inicio).ano;
     const anoFim = partesData(periodoAlvo.fim).ano;
     const anos = Array.from({ length: anoFim - anoInicio + 1 }, (_, i) => anoInicio + i);
-    const [dados, metasPorAno, vendasAnteriores] = await Promise.all([
+    const [dados, metasPorAno, vendasAnteriores, fechamentos] = await Promise.all([
       exportarLancamentos({
         inicio: periodoAlvo.inicio,
         fim: periodoAlvo.fim,
@@ -118,17 +164,22 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
       forma || categoria || autor
         ? Promise.resolve([] as VendaAnterior[])
         : listarVendasAnterioresPeriodo(periodoAlvo.inicio, periodoAlvo.fim),
+      // Caixa físico não mora mais em Relatórios (item 9): fica na
+      // sub-aba Caixa → Caixa físico e no PDF do montador do administrador.
+      listarFechamentos(periodoAlvo.inicio, periodoAlvo.fim).catch(() => [] as Fechamento[]),
     ]);
     const textoFiltros = [
       `Período: ${periodoAlvo.titulo}`,
       forma ? `Forma: ${rotuloForma(forma)}` : 'Todas as formas de pagamento',
       categoria ? `Categoria: ${nomeCategoria(categoria)}` : 'Todas as categorias',
       autor ? `Autor: ${nomePessoa(autor)}` : 'Todos os autores',
-      forma || categoria || autor
-        ? 'Valores anteriores fora deste recorte filtrado'
-        : 'Valores anteriores separados quando configurados',
+      ...(valoresAnterioresVisiveis(hojeBahia())
+        ? [forma || categoria || autor
+          ? 'Valores anteriores fora deste recorte filtrado'
+          : 'Valores anteriores separados quando configurados']
+        : []),
     ].join(' · ');
-    return { linhas: dados, metas: metasPorAno.flat(), vendasAnteriores, filtrosTexto: textoFiltros };
+    return { linhas: dados, metas: metasPorAno.flat(), vendasAnteriores, filtrosTexto: textoFiltros, fechamentos };
   }, [autor, categoria, forma, nomeCategoria, nomePessoa]);
 
   const carregar = useCallback(async () => {
@@ -159,14 +210,68 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
   useEffect(() => { void carregar(); }, [carregar]);
 
   const periodoExibido = exibido?.periodo ?? periodo;
-  const linhas = exibido?.linhas ?? [];
+  const linhas = useMemo(() => {
+    const termo = texto.trim().toLowerCase();
+    return (exibido?.linhas ?? []).filter((l) =>
+      (!tipo || l.tipo === tipo) &&
+      (!termo || l.descricao.toLowerCase().includes(termo)));
+  }, [exibido, texto, tipo]);
+  const mostrarAnteriores = valoresAnterioresVisiveis(hoje);
   const resumo = useMemo(
-    () => calcularBI(linhas, periodoExibido, exibido?.metas ?? [], nomeCategoria, nomePessoa, exibido?.vendasAnteriores ?? []),
-    [linhas, periodoExibido, exibido, nomeCategoria, nomePessoa],
+    () => calcularBI(linhas, periodoExibido, exibido?.metas ?? [], nomeCategoria, nomePessoa,
+      texto.trim() || tipo || !mostrarAnteriores ? [] : exibido?.vendasAnteriores ?? []),
+    [linhas, periodoExibido, exibido, nomeCategoria, nomePessoa, texto, tipo, mostrarAnteriores],
   );
-  const filtrosTexto = exibido?.filtrosTexto ?? `Período: ${periodo.titulo}`;
+  const filtrosTexto = (exibido?.filtrosTexto ?? `Período: ${periodo.titulo}`)
+    + (texto.trim() ? ` · Texto: “${texto.trim()}”` : '')
+    + (tipo ? ` · Tipo: ${tipo === 'entrada' ? 'Entradas' : 'Saídas'}` : '');
 
-  function abrirExportacao(formato: FormatoExportacao, gatilho: HTMLElement) {
+  // Agrupado: mês → dia, só totais, derivados das mesmas linhas filtradas.
+  const agrupado = useMemo(() => {
+    const porMes = new Map<string, Map<string, Lancamento[]>>();
+    for (const l of linhas) {
+      const mesChave = l.data.slice(0, 7);
+      if (!porMes.has(mesChave)) porMes.set(mesChave, new Map());
+      const dias = porMes.get(mesChave)!;
+      if (!dias.has(l.data)) dias.set(l.data, []);
+      dias.get(l.data)!.push(l);
+    }
+    const totalDe = (ls: Lancamento[]): Totais =>
+      somar(ls.map((l) => ({ tipo: l.tipo, forma: l.forma, total: l.valor, qtd: 1 })));
+    return [...porMes.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([mesChave, dias]) => {
+        const todas = [...dias.values()].flat();
+        return {
+          mesChave,
+          total: totalDe(todas),
+          dias: [...dias.entries()]
+            .sort((a, b) => b[0].localeCompare(a[0]))
+            .map(([dia, ls]) => ({ dia, total: totalDe(ls) })),
+        };
+      });
+  }, [linhas]);
+  const mesesVisiveis = mesesAbertos ?? new Set(agrupado[0] ? [agrupado[0].mesChave] : []);
+
+  const linhasLista = useMemo(
+    () => (diaFoco ? linhas.filter((l) => l.data === diaFoco) : linhas),
+    [linhas, diaFoco],
+  );
+  const totalPaginas = Math.max(1, Math.ceil(linhasLista.length / 50));
+  const paginaAtual = Math.min(pagina, totalPaginas);
+  const linhasPagina = linhasLista.slice((paginaAtual - 1) * 50, paginaAtual * 50);
+  const diasFechados = useMemo(
+    () => new Set((exibido?.fechamentos ?? []).map((f) => f.data)),
+    [exibido],
+  );
+
+  function abrirDia(dia: string) {
+    setDiaFoco(dia);
+    setPagina(1);
+    setVisao('lancamentos');
+  }
+
+  function abrirExportacao(formato: FormatoRelatorio, gatilho: HTMLElement) {
     gatilhoExportacaoRef.current = gatilho;
     setFolhaExportacao({
       formato,
@@ -199,7 +304,14 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
     try {
       // Busca de novo no período escolhido: a tela pode estar em outro
       // recorte, e o arquivo precisa respeitar a escolha da folha.
-      const dados = await buscarDados(periodoExportacao);
+      const dadosBrutos = await buscarDados(periodoExportacao);
+      const termo = texto.trim().toLowerCase();
+      const dados = {
+        ...dadosBrutos,
+        linhas: dadosBrutos.linhas.filter((l) =>
+          (!tipo || l.tipo === tipo) && (!termo || l.descricao.toLowerCase().includes(termo))),
+        vendasAnteriores: texto.trim() || tipo ? [] : dadosBrutos.vendasAnteriores,
+      };
       const resumoExportacao = calcularBI(
         dados.linhas, periodoExportacao, dados.metas, nomeCategoria, nomePessoa, dados.vendasAnteriores,
       );
@@ -212,28 +324,13 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           resumo: resumoExportacao,
         }));
         avisar(`PDF de ${periodoExportacao.titulo} baixado.`);
-      } else if (formato === 'powerbi') {
-        const linhasPower = linhasPowerBI(dados.linhas, nomeCategoria, nomePessoa);
-        baixarBlob(
-          `${baseNome}-power-bi.xlsx`,
-          gerarXlsxPowerBI(linhasPower, resumoExportacao, periodoExportacao.titulo, dados.filtrosTexto),
-        );
-        avisar(`Power BI de ${periodoExportacao.titulo} baixado em Excel (.xlsx).`);
-      } else if (formato === 'csv-powerbi') {
-        const linhasPower = linhasPowerBI(dados.linhas, nomeCategoria, nomePessoa, resumoExportacao.detalheAnteriores);
-        baixarArquivo(`${baseNome}-power-bi.csv`, gerarCsvPowerBI(linhasPower));
-        avisar(`CSV Power BI de ${periodoExportacao.titulo} baixado.`);
       } else {
-        baixarArquivo(
-          `${baseNome}-detalhado.csv`,
-          gerarCsv(
-            paraCsv(dados.linhas, nomeCategoria, nomePessoa),
-            resumoExportacao.valoresAnteriores > 0
-              ? [{ rotulo: periodoExportacao.titulo, valor: resumoExportacao.valoresAnteriores }]
-              : [],
-          ),
+        const linhasPlanilha = linhasPowerBI(dados.linhas, nomeCategoria, nomePessoa);
+        baixarBlob(
+          `${baseNome}-planilha.xlsx`,
+          gerarXlsxPowerBI(linhasPlanilha, resumoExportacao, periodoExportacao.titulo, dados.filtrosTexto),
         );
-        avisar(`CSV detalhado de ${periodoExportacao.titulo} baixado.`);
+        avisar(`Planilha de ${periodoExportacao.titulo} baixada em Excel (.xlsx).`);
       }
       setFolhaExportacao(null);
       requestAnimationFrame(() => gatilhoExportacaoRef.current?.focus());
@@ -256,28 +353,13 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           <button className="botao primario" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('pdf', e.currentTarget)}>
             {exportando === 'pdf' ? 'Gerando PDF…' : 'Baixar PDF'}
           </button>
-          <button className="botao secundario" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('powerbi', e.currentTarget)}>
-            {exportando === 'powerbi' ? 'Gerando arquivo…' : 'Exportar para Power BI'}
+          <button className="botao secundario" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('planilha', e.currentTarget)}>
+            {exportando === 'planilha' ? 'Gerando planilha…' : 'Baixar planilha Excel'}
           </button>
-          <button className="botao fantasma pequeno" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('csv-powerbi', e.currentTarget)}>CSV Power BI</button>
-          <button className="botao fantasma pequeno" disabled={carregando || erroCarga || exportando !== ''} onClick={(e) => abrirExportacao('csv-detalhado', e.currentTarget)}>CSV detalhado</button>
         </div>
       </div>
 
       <form className={`cartao bi-filtros${preset === 'personalizado' ? ' personalizado' : ''}`} onSubmit={(e) => { e.preventDefault(); void carregar(); }}>
-        <Carrossel dependencia={preset} className="bi-presets" ariaLabel="Período do relatório">
-          {PRESETS.map((p) => (
-            <button
-              key={p.valor}
-              type="button"
-              aria-pressed={preset === p.valor}
-              className={preset === p.valor ? 'ativo' : ''}
-              onClick={() => setPreset(p.valor)}
-            >
-              {p.rotuloCurto ? <><span className="rotulo-longo">{p.rotulo}</span><span className="rotulo-curto">{p.rotuloCurto}</span></> : p.rotulo}
-            </button>
-          ))}
-        </Carrossel>
 
         {preset === 'personalizado' ? (
           <>
@@ -305,6 +387,18 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           </label>
         )}
 
+        <label className="bi-filtro-texto">
+          <span>Buscar na descrição</span>
+          <input value={texto} onChange={(e) => { setTexto(e.target.value); setPagina(1); }} placeholder="Ex.: venda, fornecedor…" />
+        </label>
+        <label>
+          <span>Tipo</span>
+          <select value={tipo} onChange={(e) => { setTipo(e.target.value); setPagina(1); }}>
+            <option value="">Todos</option>
+            <option value="entrada">Entradas</option>
+            <option value="saida">Saídas</option>
+          </select>
+        </label>
         <label>
           <span>Forma de pagamento</span>
           <select value={forma} onChange={(e) => setForma(e.target.value)}>
@@ -327,19 +421,119 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           </select>
         </label>
         <button className="botao primario bi-atualizar" disabled={carregando}>{carregando ? 'Atualizando…' : 'Atualizar'}</button>
+
+        <Carrossel dependencia={preset} className="bi-presets" ariaLabel="Período do relatório">
+          {PRESETS.map((p) => (
+            <button
+              key={p.valor}
+              type="button"
+              aria-pressed={preset === p.valor}
+              className={preset === p.valor ? 'ativo' : ''}
+              onClick={() => setPreset(p.valor)}
+            >
+              {p.rotuloCurto ? <><span className="rotulo-longo">{p.rotulo}</span><span className="rotulo-curto">{p.rotuloCurto}</span></> : p.rotulo}
+            </button>
+          ))}
+        </Carrossel>
       </form>
 
       <p className="bi-filtros-texto">{filtrosTexto}{carregando && exibido ? <span className="atualizando-rotulo" role="status"> · Atualizando…</span> : null}</p>
 
+      <div className="segmentado subabas-relatorios" role="tablist" aria-label="Jeito de olhar os relatórios">
+        {VISOES.map((item) => (
+          <button
+            key={item.valor}
+            type="button"
+            role="tab"
+            aria-selected={visao === item.valor}
+            className={visao === item.valor ? 'ativo' : ''}
+            onClick={() => setVisao(item.valor)}
+          >
+            {item.rotulo}
+          </button>
+        ))}
+      </div>
+
       {!exibido ? (
         <EsqueletoRelatorio />
+      ) : visao === 'agrupado' ? (
+        <section className={`cartao hierarquia troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando} aria-label="Lançamentos agrupados por mês e dia">
+          {agrupado.length === 0 ? (
+            <div className="vazio"><strong>Nenhum lançamento neste recorte</strong><p>Nada combina com esses filtros. Ajuste o período ou limpe a busca no filtro acima.</p></div>
+          ) : agrupado.map((mes) => {
+            const aberto = mesesVisiveis.has(mes.mesChave);
+            const { ano: anoMes, mes: numeroMes } = partesData(`${mes.mesChave}-01`);
+            return (
+              <div key={mes.mesChave} className="no-mes">
+                <button
+                  type="button"
+                  className="no-cabecalho"
+                  aria-expanded={aberto}
+                  onClick={() => setMesesAbertos((atual) => {
+                    const novo = new Set(atual ?? mesesVisiveis);
+                    if (novo.has(mes.mesChave)) novo.delete(mes.mesChave); else novo.add(mes.mesChave);
+                    return novo;
+                  })}
+                >
+                  <span className="no-seta" aria-hidden="true">{'▸'}</span>
+                  <span className="no-titulo"><strong>{nomeMes(numeroMes)} de {anoMes}</strong><small>{mes.total.qtd} lançamento(s)</small></span>
+                  <TotaisNo total={mes.total} />
+                </button>
+                {aberto && (
+                  <div className="no-dias">
+                    {mes.dias.map(({ dia, total }) => (
+                      <div key={dia} className="no-dia">
+                        <button type="button" className="no-cabecalho dia" onClick={() => abrirDia(dia)} title="Ver os lançamentos deste dia">
+                          <span className="no-seta" aria-hidden="true">{'›'}</span>
+                          <span className="no-titulo"><strong>{formatarData(dia)}</strong><small>{diaDaSemanaCurto(dia)}{diasFechados.has(dia) ? ' · fechado 🔒' : ''} · {total.qtd} lançamento(s)</small></span>
+                          <TotaisNo total={total} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      ) : visao === 'lancamentos' ? (
+        <section className={`troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando} aria-label="Lançamentos encontrados">
+          <div className="relatorios-lista-topo">
+            <p className="resultado-busca">
+              {linhasLista.length} lançamento(s){diaFoco ? <> em <strong>{formatarData(diaFoco)}</strong></> : ' neste recorte'}
+              {totalPaginas > 1 ? ` · página ${paginaAtual} de ${totalPaginas}` : ''}
+            </p>
+            <div className="acoes">
+              {diaFoco && <button type="button" className="botao secundario pequeno" onClick={() => { setDiaFoco(null); setPagina(1); }}>Ver o período todo</button>}
+            </div>
+          </div>
+          <ListaLancamentos
+            linhas={linhasPagina}
+            nomeCategoria={nomeCategoria}
+            nomePessoa={nomePessoa}
+            eu={eu}
+            diasFechados={diasFechados}
+            categorias={categorias}
+            avisar={avisar}
+            recarregar={async () => { await recarregar(); await carregar(); }}
+            vazio="Nenhum lançamento combina com esses filtros."
+            mostrarData
+          />
+          {totalPaginas > 1 && (
+            <div className="paginacao">
+              <button className="botao secundario" disabled={paginaAtual <= 1} onClick={() => setPagina(paginaAtual - 1)}>Anterior</button>
+              <span>Página {paginaAtual}</span>
+              <button className="botao secundario" disabled={paginaAtual >= totalPaginas} onClick={() => setPagina(paginaAtual + 1)}>Próxima</button>
+            </div>
+          )}
+        </section>
       ) : (
         <div key={exibido.chave} className={`troca-conteudo${carregando ? ' conteudo-atualizando' : ''}`} aria-busy={carregando}>
           <div className={`bi-kpis${resumo.valoresAnteriores > 0 ? ' com-anteriores' : ''}`}>
             <Kpi rotulo="Entradas no site" numerico={resumo.entradasSite} detalhe={`${resumo.qtdEntradas} entrada(s) lançada(s)`} classe="entrada" />
             {resumo.valoresAnteriores > 0 && <>
               <Kpi rotulo="Valores anteriores" numerico={resumo.valoresAnteriores} detalhe="Fora do site; só p/ meta" classe="anteriores" />
-              <Kpi rotulo="Considerado p/ meta" numerico={resumo.entradasConsideradas} detalhe="Site + anteriores" classe="considerado" />
+              <Kpi rotulo="Total p/ meta" numerico={resumo.entradasConsideradas} detalhe="Site + anteriores" classe="considerado" />
             </>}
             <Kpi rotulo="Saídas" numerico={resumo.saidas} detalhe={`${resumo.qtdSaidas} saída(s)`} classe="saida" />
             <Kpi rotulo="Saldo lançamentos" numerico={resumo.saldo} detalhe="Entradas do site menos saídas" classe="saldo" />
@@ -353,28 +547,21 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           </div>
 
           <div className="bi-grade-principal">
-            <GraficoEvolucao resumo={resumo} />
-            <GraficoFormas grupos={resumo.porForma} />
+            <GraficoEvolucao resumo={resumo} periodoTitulo={periodoExibido.titulo} />
+            <GraficoFormas grupos={resumo.porForma} periodoTitulo={periodoExibido.titulo} />
           </div>
 
+          {/* Gráficos enxutos (item 8): evolução + formas acima e
+              categorias aqui. Barras de autor e de dia da semana saíram
+              por repetirem o mesmo recorte sem mudar decisão; o filtro
+              de autor continua no filtro único do topo. */}
           <div className="bi-grade">
             <BarrasGrupos
               titulo="Categorias"
               explicacao="Mostra quais tipos de movimento mais trouxeram entradas."
               grupos={resumo.porCategoria}
               limite={7}
-            />
-            <BarrasGrupos
-              titulo="Dias da semana"
-              explicacao="Ajuda a enxergar em quais dias a loja costuma vender mais."
-              grupos={resumo.porDiaSemana}
-              limite={7}
-            />
-            <BarrasGrupos
-              titulo="Quem lançou"
-              explicacao="Entradas registradas por pessoa. Serve para conferir ritmo e responsabilidade."
-              grupos={resumo.porAutor}
-              limite={7}
+              periodoTitulo={periodoExibido.titulo}
             />
             <CartaoMetaBI resumo={resumo} />
           </div>
@@ -392,8 +579,10 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
                 <thead><tr><th scope="col">Indicador</th><th scope="col" className="numero">Valor</th><th scope="col">Como ler</th></tr></thead>
                 <tbody>
                   <tr><td>Entradas no site</td><td className="numero valor entrada"><ValorBRL valor={resumo.entradasSite} /></td><td>{resumo.qtdEntradas} entrada(s) lançada(s)</td></tr>
-                  <tr><td>Valores anteriores</td><td className="numero valor anteriores"><ValorBRL valor={resumo.valoresAnteriores} /></td><td>Manual, fora do site; entra só na meta</td></tr>
-                  <tr><td>Considerado p/ meta</td><td className="numero valor"><ValorBRL valor={resumo.entradasConsideradas} /></td><td>Site + valores anteriores</td></tr>
+                  {resumo.valoresAnteriores > 0 && <>
+                    <tr><td>Valores anteriores</td><td className="numero valor anteriores"><ValorBRL valor={resumo.valoresAnteriores} /></td><td>Manual, fora do site; entra só na meta</td></tr>
+                    <tr><td>Total p/ meta</td><td className="numero valor"><ValorBRL valor={resumo.entradasConsideradas} /></td><td>Site + valores anteriores</td></tr>
+                  </>}
                   <tr><td>Saídas</td><td className="numero valor saida"><ValorBRL valor={resumo.saidas} /></td><td>{resumo.qtdSaidas} saída(s)</td></tr>
                   <tr><td>Saldo dos lançamentos</td><td className="numero valor"><ValorBRL valor={resumo.saldo} /></td><td>{resumo.saldo >= 0 ? 'Sobrou no período' : 'Saiu mais do que entrou'}</td></tr>
                   <tr><td>Ticket médio de entrada</td><td className="numero valor"><ValorBRL valor={resumo.ticketMedioEntrada} /></td><td>Média de cada entrada no site</td></tr>
@@ -406,7 +595,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
               </table>
             </div>
             <p className="nota bi-nota-exportacao">
-              {(forma || categoria || autor) && <>Com filtro de forma, categoria ou autor, os valores anteriores ficam fora deste recorte e a meta continua sendo a meta geral do período; compare com cuidado. </>}O PDF já sai visual, pronto para enviar ou imprimir. Para o Power BI, baixe o Excel (.xlsx) e importe a aba <strong>Lancamentos</strong>; valores anteriores vão separados na aba <strong>ValoresAnteriores</strong> e no <strong>Resumo</strong>. No CSV Power BI eles aparecem como linha agregada do tipo “Valores anteriores”, para filtrar ou somar só na meta.
+              {(forma || categoria || autor) && <>Com filtro de forma, categoria ou autor, os valores anteriores ficam fora deste recorte e a meta continua sendo a meta geral do período; compare com cuidado. </>}O PDF sai pronto para enviar ou imprimir. A planilha Excel (.xlsx) traz os lançamentos na aba <strong>Lancamentos</strong> e o resumo na aba <strong>Resumo</strong>, para o contador conferir.
             </p>
           </section>
         </div>
@@ -444,7 +633,7 @@ const OPCOES_EXPORTACAO: { valor: OpcaoPeriodoExportacao; rotulo: string; detalh
 function FolhaExportacao({
   formato, escolha, hoje, filtrosResumo, exportando, aoMudar, aoFechar, aoConfirmar,
 }: {
-  formato: FormatoExportacao;
+  formato: FormatoRelatorio;
   escolha: EscolhaPeriodoExportacao;
   hoje: string;
   filtrosResumo: string;
@@ -453,6 +642,7 @@ function FolhaExportacao({
   aoFechar: () => void;
   aoConfirmar: () => void;
 }) {
+  useTravarRolagemFundo();
   const folhaRef = useRef<HTMLElement>(null);
   const resolvido = resolverPeriodoExportacao(escolha, hoje);
   const periodo = resolvido.periodo;
@@ -493,7 +683,7 @@ function FolhaExportacao({
       >
         <div className="modal-cabecalho">
           <div>
-            <p className="sobretitulo">Exportar · {ROTULOS_FORMATO[formato]}</p>
+            <p className="sobretitulo">Exportar · {ROTULOS_FORMATO_RELATORIO[formato]}</p>
             <h2 id="exportacao-titulo">Que período você quer salvar?</h2>
           </div>
           <button type="button" className="botao fantasma" onClick={aoFechar} disabled={exportando} aria-label="Fechar exportação">✕</button>
@@ -629,7 +819,7 @@ function FolhaExportacao({
           {periodo ? (
             <>
               <strong>{periodo.titulo}</strong>
-              <span>{formatarData(periodo.inicio)} a {formatarData(periodo.fim)} · {ROTULOS_FORMATO[formato]}</span>
+              <span>{formatarData(periodo.inicio)} a {formatarData(periodo.fim)} · {ROTULOS_FORMATO_RELATORIO[formato]}</span>
               <small>{filtrosResumo}</small>
             </>
           ) : (
@@ -647,7 +837,7 @@ function FolhaExportacao({
             onClick={aoConfirmar}
             disabled={exportando || !periodo}
           >
-            {exportando ? 'Gerando arquivo…' : `Salvar ${ROTULOS_FORMATO[formato]}`}
+            {exportando ? 'Gerando arquivo…' : `Salvar ${ROTULOS_FORMATO_RELATORIO[formato]}`}
           </button>
         </div>
       </section>
@@ -666,7 +856,7 @@ function EsqueletoRelatorio() {
         <div className="esqueleto-bloco esqueleto-grafico" />
       </div>
       <div className="bi-grade" aria-hidden="true">
-        {Array.from({ length: 4 }).map((_, i) => <div key={i} className="esqueleto-bloco esqueleto-cartao" />)}
+        {Array.from({ length: 2 }).map((_, i) => <div key={i} className="esqueleto-bloco esqueleto-cartao" />)}
       </div>
       <span className="sr-only">Preparando o relatório…</span>
     </div>
@@ -685,7 +875,7 @@ function Kpi({ rotulo, valor, numerico, inteiro, detalhe, classe = '' }: { rotul
   );
 }
 
-function GraficoEvolucao({ resumo }: { resumo: ReturnType<typeof calcularBI> }) {
+function GraficoEvolucao({ resumo, periodoTitulo }: { resumo: ReturnType<typeof calcularBI>; periodoTitulo?: string }) {
   const max = Math.max(1, ...resumo.evolucao.flatMap((p) => [p.entradas + p.anteriores, p.saidas, Math.abs(p.saldo)]));
   const largura = 720;
   const altura = 250;
@@ -706,6 +896,7 @@ function GraficoEvolucao({ resumo }: { resumo: ReturnType<typeof calcularBI> }) 
           <p className="sobretitulo">Evolução</p>
           <h2 id="bi-evolucao-titulo">Entradas, saídas e saldo</h2>
           <p>Verde é entrada no site; laranja sobre a barra é valor anterior/fora do site; vermelho sai; a linha mostra o saldo dos lançamentos.</p>
+          {periodoTitulo && <p className="secao-periodo-atual">Mostrando: <strong>{periodoTitulo}</strong></p>}
         </div>
         <div className="legenda"><span><i className="entrada" />No site</span>{resumo.valoresAnteriores > 0 && <span><i className="anteriores" />Valores anteriores</span>}<span><i className="saida" />Saídas (para baixo)</span><span>— Saldo lançamentos</span></div>
       </div>
@@ -740,8 +931,8 @@ function GraficoEvolucao({ resumo }: { resumo: ReturnType<typeof calcularBI> }) 
   );
 }
 
-function GraficoFormas({ grupos }: { grupos: GrupoBI[] }) {
-  const totalConsiderado = grupos.reduce((acc, g) => acc + g.entradas, 0);
+function GraficoFormas({ grupos, periodoTitulo }: { grupos: GrupoBI[]; periodoTitulo?: string }) {
+  const totalEntradas = grupos.reduce((acc, g) => acc + g.entradas, 0);
   let acumulado = 0;
   const fatias = grupos.map((g) => {
     const inicio = acumulado;
@@ -750,24 +941,27 @@ function GraficoFormas({ grupos }: { grupos: GrupoBI[] }) {
   });
   const fundo = acumulado > 0 ? `conic-gradient(${fatias.join(', ')})` : 'conic-gradient(#eadfc9 0 100%)';
   return (
-    <section className="cartao bi-grafico" aria-labelledby="bi-formas-titulo">
+    <section className="cartao bi-grafico bi-formas-cartao" aria-labelledby="bi-formas-titulo">
       <p className="sobretitulo">Participação</p>
       <h2 id="bi-formas-titulo">Formas de pagamento</h2>
       <p className="subtitulo">De onde vieram as entradas do período. Valores anteriores aparecem separados, sem forma definida.</p>
+      {periodoTitulo && <p className="secao-periodo-atual">Mostrando: <strong>{periodoTitulo}</strong></p>}
       <div className="bi-donut-wrap">
-        <div className="bi-donut" style={{ background: fundo }} role="img" aria-label={`Gráfico de participação por forma de pagamento. Total considerado: ${formatarBRL(totalConsiderado)}`}>
+        <div className="bi-donut" style={{ background: fundo }} role="img" aria-label={`Gráfico de participação por forma de pagamento. Total de entradas: ${formatarBRL(totalEntradas)}`}>
           <span className="bi-donut-centro">
-            <small>Total considerado</small>
-            <strong><ValorBRL valor={totalConsiderado} /></strong>
+            <small>Total de entradas</small>
+            <strong><ValorBRL valor={totalEntradas} /></strong>
           </span>
         </div>
         <ul className="bi-legenda-formas">
           {grupos.map((g) => (
             <li key={g.chave}>
-              <i style={{ background: CORES_FORMA[g.chave] ?? '#f97316' }} />
-              <span>{g.rotulo}</span>
+              <i style={{ background: CORES_FORMA[g.chave] ?? '#f97316' }} aria-hidden="true" />
+              <div className="bi-legenda-texto">
+                <span>{g.rotulo}</span>
+                <small><ValorPercentual valor={g.participacaoEntradas} /></small>
+              </div>
               <strong><ValorBRL valor={g.entradas} /></strong>
-              <small><ValorPercentual valor={g.participacaoEntradas} /></small>
             </li>
           ))}
         </ul>
@@ -776,7 +970,7 @@ function GraficoFormas({ grupos }: { grupos: GrupoBI[] }) {
   );
 }
 
-function BarrasGrupos({ titulo, explicacao, grupos, limite }: { titulo: string; explicacao: string; grupos: GrupoBI[]; limite: number }) {
+function BarrasGrupos({ titulo, explicacao, grupos, limite, periodoTitulo }: { titulo: string; explicacao: string; grupos: GrupoBI[]; limite: number; periodoTitulo?: string }) {
   const itens = grupos.slice(0, limite);
   const max = Math.max(1, ...itens.map((g) => g.entradas));
   return (
@@ -784,6 +978,7 @@ function BarrasGrupos({ titulo, explicacao, grupos, limite }: { titulo: string; 
       <p className="sobretitulo">Entradas</p>
       <h2>{titulo}</h2>
       <p className="subtitulo">{explicacao}{grupos.length > limite ? ` Mostrando os ${limite} maiores de ${grupos.length}.` : ''}</p>
+      {periodoTitulo && <p className="secao-periodo-atual">Mostrando: <strong>{periodoTitulo}</strong></p>}
       <div className="bi-barras-lista">
         {itens.length ? itens.map((g, i) => (
           <div className="bi-barra-linha" key={g.chave}>
@@ -811,11 +1006,11 @@ function CartaoMetaBI({ resumo }: { resumo: ReturnType<typeof calcularBI> }) {
           </div>
           <div className="meta-detalhe meta-detalhe-escuro">
             <span><i className="meta-ponto site" aria-hidden="true" />No site<strong><ValorBRL valor={resumo.entradasSite} /></strong></span>
-            <span><i className="meta-ponto anteriores" aria-hidden="true" />Valores anteriores<strong><ValorBRL valor={resumo.valoresAnteriores} /></strong></span>
-            <span>Total considerado<strong><ValorBRL valor={resumo.entradasConsideradas} /></strong></span>
+            {resumo.valoresAnteriores > 0 && <span><i className="meta-ponto anteriores" aria-hidden="true" />Valores anteriores<strong><ValorBRL valor={resumo.valoresAnteriores} /></strong></span>}
+            <span>Total p/ meta<strong><ValorBRL valor={resumo.entradasConsideradas} /></strong></span>
           </div>
           <p>{resumo.metaAtingida ? <>Meta de {formatarBRL(resumo.meta)} atingida.</> : <>Faltam <ValorBRL valor={resumo.metaRestante} /> para a meta de {formatarBRL(resumo.meta)}.</>}</p>
-          <p className="nota">A meta considera entradas brutas do site + valores anteriores, sem descontar saídas. Saldo e ticket continuam só dos lançamentos.</p>
+          <p className="nota">A meta soma as entradas brutas do site{resumo.valoresAnteriores > 0 ? ' + valores anteriores' : ''}, sem descontar saídas. Saldo e ticket continuam só dos lançamentos.</p>
         </>
       ) : (
         <>
@@ -826,3 +1021,5 @@ function CartaoMetaBI({ resumo }: { resumo: ReturnType<typeof calcularBI> }) {
     </section>
   );
 }
+
+

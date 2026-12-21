@@ -5,7 +5,7 @@ const registro = (id: number, ocorridoEm: string): RegistroAuditoria => ({
   id,
   ocorridoEm,
   atorId: null,
-  atorNome: 'Pessoa',
+  atorNome: 'Isaias',
   atorTipo: 'email',
   acao: 'login',
   entidade: 'sessao',

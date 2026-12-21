@@ -1,7 +1,7 @@
 {
-  "name": "ion-eletric-caixa",
+  "name": "project-m-caixa",
   "version": "1.0.0",
-  "description": "Caixa da Loja da Ion Eletric: lançamentos, metas, relatórios e fechamento diário.",
+  "description": "",
   "main": "index.js",
   "scripts": {
     "test": "vitest run",

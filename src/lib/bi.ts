@@ -16,6 +16,7 @@ import {
   type VendaAnteriorLike,
 } from './caixa';
 import type { Lancamento, Meta } from './dados';
+import type { ResumoCaixaFisicoRelatorio } from './caixaFisico';
 
 export type PresetPeriodo = 'dia' | 'semana' | 'mes' | 'ano' | 'personalizado';
 
@@ -457,7 +458,34 @@ export function linhasPowerBI(
   return [...linhasAnteriores, ...linhasLancamentos];
 }
 
-export function gerarCsvPowerBI(linhas: LinhaPowerBI[]): string {
+export function gerarCsvPowerBI(linhas: LinhaPowerBI[], caixaFisico?: ResumoCaixaFisicoRelatorio | null): string {
+  // Caixa físico entra identificado e com valor_assinado/entradas/saidas
+  // zerados: é a gaveta atual, à parte — somar o CSV não pode inflar o saldo.
+  const linhasCaixa: LinhaPowerBI[] = caixaFisico
+    ? [
+        ...caixaFisico.itens.filter((i) => i.quantidade > 0).map((i) => ({
+          id: `caixa-fisico-${i.tipo}-${i.rotulo}`,
+          data: '', ano: 0, mes: 0, mes_nome: '', dia: 0, dia_semana: 'sem dia (gaveta atual)',
+          tipo: 'Caixa físico (gaveta atual)',
+          valor: i.subtotal, valor_assinado: 0, entradas: 0, saidas: 0,
+          forma_pagamento: 'Dinheiro físico na gaveta', parcelas: '' as const,
+          descricao: `${i.quantidade}× ${i.tipo} de ${i.rotulo} na gaveta agora. Valor à parte: não é lançamento do período.`,
+          categoria: 'Caixa físico', autor: 'Sistema', retroativo: 'Não',
+          criado_em: '', alterado_em: '', comprovante: 'Não', comprovante_nome: '',
+        })),
+        {
+          id: 'caixa-fisico-total',
+          data: '', ano: 0, mes: 0, mes_nome: '', dia: 0, dia_semana: 'sem dia (gaveta atual)',
+          tipo: 'Caixa físico (gaveta atual)',
+          valor: caixaFisico.total, valor_assinado: 0, entradas: 0, saidas: 0,
+          forma_pagamento: 'Dinheiro físico na gaveta', parcelas: '' as const,
+          descricao: `Total na gaveta agora (notas ${caixaFisico.totalNotas.toFixed(2).replace('.', ',')} + moedas ${caixaFisico.totalMoedas.toFixed(2).replace('.', ',')}). Não somar com os lançamentos do período.`,
+          categoria: 'Caixa físico', autor: 'Sistema', retroativo: 'Não',
+          criado_em: '', alterado_em: '', comprovante: 'Não', comprovante_nome: '',
+        },
+      ]
+    : [];
+  linhas = [...linhas, ...linhasCaixa];
   const cabecalhos = Object.keys(linhas[0] ?? {
     id: '', data: '', ano: '', mes: '', mes_nome: '', dia: '', dia_semana: '', tipo: '', valor: '',
     valor_assinado: '', entradas: '', saidas: '', forma_pagamento: '', parcelas: '', descricao: '',

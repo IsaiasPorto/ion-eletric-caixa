@@ -1,7 +1,7 @@
 import { dataValida, fimMes, formatarData, inicioMes, nomeMes, partesData } from './caixa';
 import { periodoPreset, type PeriodoBI } from './bi';
 
-export type FormatoExportacao = 'pdf' | 'powerbi' | 'csv-powerbi' | 'csv-detalhado';
+export type FormatoExportacao = 'pdf' | 'word' | 'powerbi' | 'csv-powerbi' | 'csv-detalhado';
 export type OpcaoPeriodoExportacao = 'dia' | 'semana' | 'mes' | 'ano' | 'ultimos-meses' | 'personalizado';
 
 export interface EscolhaPeriodoExportacao {
@@ -16,6 +16,7 @@ export interface EscolhaPeriodoExportacao {
 
 export const ROTULOS_FORMATO: Record<FormatoExportacao, string> = {
   pdf: 'PDF',
+  word: 'Word (.docx)',
   powerbi: 'Power BI (.xlsx)',
   'csv-powerbi': 'CSV Power BI',
   'csv-detalhado': 'CSV detalhado',

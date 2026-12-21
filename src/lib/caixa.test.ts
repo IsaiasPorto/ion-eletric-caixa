@@ -21,13 +21,15 @@ import {
 } from './caixa';
 
 describe('regras do caixa', () => {
-  it('aceita dinheiro somente em múltiplos de R$ 50 a partir de 50', () => {
+  it('dinheiro é exato por denominação: múltiplo de R$ 0,05, sem a regra antiga dos R$ 50', () => {
     expect(dinheiroValido(50)).toBe(true);
-    expect(dinheiroValido(150)).toBe(true);
-    expect(dinheiroValido(49.99)).toBe(false);
-    expect(dinheiroValido(75)).toBe(false);
-    expect(validarLancamento({ tipo: 'entrada', forma: 'dinheiro', valor: 75, parcelas: null, descricao: '' })).toMatch(/múltiplos de R\$ 50/);
-    expect(validarLancamento({ tipo: 'saida', forma: 'dinheiro', valor: 20, parcelas: null, descricao: '' })).toBeNull();
+    expect(dinheiroValido(75)).toBe(true);
+    expect(dinheiroValido(37.85)).toBe(true);
+    expect(dinheiroValido(0.05)).toBe(true);
+    expect(dinheiroValido(37.83)).toBe(false);
+    expect(dinheiroValido(0)).toBe(false);
+    expect(validarLancamento({ tipo: 'entrada', forma: 'dinheiro', valor: 37.85, parcelas: null, descricao: '' })).toBeNull();
+    expect(validarLancamento({ tipo: 'saida', forma: 'dinheiro', valor: 20.03, parcelas: null, descricao: '' })).toMatch(/denominação/);
   });
 
   it('interpreta valores em pt-BR', () => {
@@ -143,7 +145,7 @@ describe('regras do caixa', () => {
   });
 
   it('gera CSV seguro para Excel', () => {
-    const csv = gerarCsv([{ data: '2026-12-16', criado_em: '2026-12-16T13:00:00Z', tipo: 'entrada', valor: 100, forma: 'pix', parcelas: null, descricao: ' \t=1+1', categoria: 'Venda', autor: 'Pessoa', alterado_em: null }]);
+    const csv = gerarCsv([{ data: '2026-12-16', criado_em: '2026-12-16T13:00:00Z', tipo: 'entrada', valor: 100, forma: 'pix', parcelas: null, descricao: ' \t=1+1', categoria: 'Venda', autor: 'Isaias', alterado_em: null }]);
     expect(csv).toContain('"\' \t=1+1"');
     expect(csv).toContain('16/12/2026');
   });

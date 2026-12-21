@@ -1,6 +1,10 @@
 import { supabase } from './supabase';
 import { estadoDispositivoAtivo, type StatusDispositivo } from './dispositivo';
 import { dataValida, type Forma, type LinhaCsv, type LinhaSoma, type Tipo } from './caixa';
+import { normalizarDetalhe, type DetalheDinheiro } from './caixaFisico';
+import { bandeiraValida, type Bandeira } from './financeiro';
+
+export type { Bandeira };
 
 export type Papel = 'admin' | 'funcionario';
 
@@ -17,6 +21,10 @@ export interface Eu {
   nomeAlteradoEm: string | null;
   /** Status do aparelho sem PIN (null p/ e-mail): revogado trava a tela. */
   statusDispositivo: StatusDispositivo | null;
+  /** Conta de e-mail da loja (administrador máximo), segundo o banco via
+   *  RPC eh_admin_maximo(). Aparelho sem PIN é sempre false. O e-mail real
+   *  não fica escrito no código (bundle e repositório são públicos). */
+  adminMaximo: boolean;
 }
 
 export interface Pessoa {
@@ -56,6 +64,13 @@ export interface Lancamento {
   tipo: Tipo;
   valor: number;
   forma: Forma;
+  /** Bandeira do cartão (só entrada em débito/crédito); null = antiga/sem. */
+  bandeira?: Bandeira | null;
+  /** Taxa manual da venda: desconto real em R$ informado à mão. */
+  taxa_manual?: boolean;
+  taxa_desconto_valor?: number | null;
+  taxa_percentual?: number | null;
+  valor_liquido?: number | null;
   parcelas: number | null;
   descricao: string;
   categoria_id: string;
@@ -65,6 +80,9 @@ export interface Lancamento {
   alterado_em: string | null;
   retroativo?: boolean;
   comprovante?: Comprovante | null;
+  /** Detalhamento por denominação (Caixa físico); null em lançamento antigo. */
+  dinheiro?: DetalheDinheiro | null;
+  dinheiroSemDetalhamento?: boolean;
 }
 
 export interface Fechamento {
@@ -135,7 +153,14 @@ function normalizarLancamento(l: Record<string, unknown>): Lancamento {
   return {
     ...(l as unknown as Lancamento),
     valor,
+    bandeira: bandeiraValida(l.bandeira),
+    taxa_manual: l.taxa_manual === true,
+    taxa_desconto_valor: l.taxa_desconto_valor == null ? null : Number(l.taxa_desconto_valor),
+    taxa_percentual: l.taxa_percentual == null ? null : Number(l.taxa_percentual),
+    valor_liquido: l.valor_liquido == null ? null : Number(l.valor_liquido),
     comprovante: l.tipo === 'saida' ? normalizarComprovante(l.comprovante) : null,
+    dinheiro: l.forma === 'dinheiro' ? normalizarDetalhe(l.dinheiro) : null,
+    dinheiroSemDetalhamento: l.dinheiro_sem_detalhamento === true,
   };
 }
 
@@ -162,12 +187,23 @@ export async function carregarEu(): Promise<Eu | null> {
       sessaoExpiraEm: dispositivo.sessaoExpiraEm,
       nomeAlteradoEm: dispositivo.nomeAlteradoEm,
       statusDispositivo: dispositivo.status,
+      // Aparelho sem PIN consulta como anon e nunca é administrador
+      // máximo; nem chama a RPC (anon não tem execute nela).
+      adminMaximo: false,
     };
   }
-  const [perfil, papel, admin] = await Promise.all([
+  const [perfil, papel, admin, adminMaximo] = await Promise.all([
     supabase.from('profiles').select('nome,email,nome_alterado_em').eq('id', user.id).maybeSingle(),
     supabase.from('user_roles').select('role').eq('user_id', user.id).maybeSingle(),
     supabase.rpc('existe_admin'),
+    // Falha aqui não pode quebrar a sessão: sem resposta, não é máximo
+    // (a Área do Administrador some da tela, o banco continua travando).
+    (async () => {
+      try {
+        const { data, error } = await supabase.rpc('eh_admin_maximo');
+        return !error && data === true;
+      } catch { return false; }
+    })(),
   ]);
   if (perfil.error) throw perfil.error;
   if (papel.error) throw papel.error;
@@ -182,6 +218,7 @@ export async function carregarEu(): Promise<Eu | null> {
     sessaoExpiraEm: null,
     nomeAlteradoEm: (perfil.data?.nome_alterado_em as string | null) ?? null,
     statusDispositivo: null,
+    adminMaximo,
   };
 }
 
@@ -232,7 +269,7 @@ function consultaLancamentos(f: Filtros) {
   validarFiltros(f);
   let q = supabase
     .from('lancamentos')
-    .select('*, comprovante:comprovantes_lancamentos(lancamento_id,caminho,nome_original,tipo_mime,tamanho_bytes,criado_por,criado_em,atualizado_por,atualizado_em)', { count: 'exact' })
+    .select('*, comprovante:comprovantes_lancamentos(lancamento_id,caminho,nome_original,tipo_mime,tamanho_bytes,criado_por,criado_em,atualizado_por,atualizado_em), dinheiro:lancamentos_dinheiro(entrou,saiu)', { count: 'exact' })
     .gte('data', f.inicio)
     .lte('data', f.fim);
   if (f.tipo) q = q.eq('tipo', f.tipo);
@@ -359,4 +396,21 @@ export async function alterarNomeUsuario(id: string, nome: string, origem: 'emai
     p_origem: origem,
   });
   if (error) throw error;
+}
+
+/** Este usuário é a conta da loja (administrador máximo)? Pergunta ao
+ *  banco por id, sem e-mail no código. Erro vira false: a tela só deixa
+ *  de marcar/proteger, e a trava do banco continua valendo. */
+export async function ehUsuarioAdminMaximo(id: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('eh_usuario_admin_maximo', { p_user: id });
+    return !error && data === true;
+  } catch { return false; }
+}
+
+/** Ids, entre os informados, que são o administrador máximo. */
+export async function adminsMaximosEntre(ids: string[]): Promise<Set<string>> {
+  const unicos = [...new Set(ids)];
+  const respostas = await Promise.all(unicos.map((id) => ehUsuarioAdminMaximo(id)));
+  return new Set(unicos.filter((_, i) => respostas[i]));
 }

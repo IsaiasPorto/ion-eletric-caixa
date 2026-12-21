@@ -12,7 +12,6 @@ export const FORMAS: { valor: Forma; rotulo: string }[] = [
   { valor: "dinheiro", rotulo: "Dinheiro" },
 ];
 
-export const VALORES_RAPIDOS_DINHEIRO = [50, 100, 150, 200];
 export const MAX_PARCELAS = 24;
 
 export function ehForma(v: string): v is Forma {
@@ -200,13 +199,19 @@ export function parseValor(texto: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * Dinheiro agora é exato, tintim por tintim (Caixa físico): o valor precisa
+ * ser formável com as denominações da gaveta, ou seja, múltiplo de R$ 0,05.
+ * A regra antiga (só múltiplos de R$ 50) caiu em 2026-12-16 a pedido do
+ * usuário; quem manda é o detalhamento por denominação.
+ */
 export function dinheiroValido(valor: number): boolean {
   const centavos = Math.round(valor * 100);
-  return centavos >= 5000 && centavos % 5000 === 0;
+  return centavos > 0 && centavos % 5 === 0;
 }
 
 export const MSG_DINHEIRO =
-  "Entrada em dinheiro só aceita múltiplos de R$ 50: 50, 100, 150, 200...";
+  "Valor em dinheiro precisa ser formável com notas e moedas da gaveta (múltiplo de R$ 0,05). Confira o detalhamento por denominação.";
 
 export interface RascunhoLancamento {
   tipo: Tipo;
@@ -218,10 +223,10 @@ export interface RascunhoLancamento {
 
 /** Devolve a mensagem de erro, ou null quando o lançamento pode ser salvo. */
 export function validarLancamento(r: RascunhoLancamento): string | null {
-  if (r.valor === null) return "Informe um valor válido, por exemplo 125,90.";
+  if (r.valor === null || !Number.isFinite(r.valor)) return "Informe um valor válido, por exemplo 125,90.";
   if (r.valor <= 0) return "O valor precisa ser maior que zero.";
   if (r.valor > 99_999_999) return "Valor alto demais.";
-  if (r.tipo === "entrada" && r.forma === "dinheiro" && !dinheiroValido(r.valor)) {
+  if (r.forma === "dinheiro" && !dinheiroValido(r.valor)) {
     return MSG_DINHEIRO;
   }
   if (r.parcelas !== null) {
@@ -460,7 +465,18 @@ export interface ResumoCsvAnteriores {
   valor: number;
 }
 
-export function gerarCsv(linhas: LinhaCsv[], anteriores: ResumoCsvAnteriores[] = []): string {
+export interface ResumoCsvCaixaFisico {
+  total: number;
+  totalNotas: number;
+  totalMoedas: number;
+  itens: { rotulo: string; tipo: string; quantidade: number; subtotal: number }[];
+}
+
+export function gerarCsv(
+  linhas: LinhaCsv[],
+  anteriores: ResumoCsvAnteriores[] = [],
+  caixaFisico?: ResumoCsvCaixaFisico | null,
+): string {
   const cab = [
     "Data",
     "Hora",
@@ -500,7 +516,19 @@ export function gerarCsv(linhas: LinhaCsv[], anteriores: ResumoCsvAnteriores[] =
       ["Resumo separado — não é lançamento", "", "", "", "", "", celula(a.rotulo), "", "", "", "", "", ""].join(";"),
       ["Valores anteriores", "", "Entrada considerada p/ meta", formatarNumero(a.valor), "Fora do site", "", celula("Valor manual configurado pelo administrador; não duplicar com lançamentos"), "", "", "", "", "", ""].join(";"),
     ]);
-  return "\uFEFF" + [cab.join(";"), ...corpo, ...resumoAnteriores].join("\r\n");
+  const resumoCaixaFisico = caixaFisico
+    ? [
+        "",
+        ["Caixa físico — gaveta agora (valor à parte, não é lançamento do período)", "", "", "", "", "", celula("Dinheiro físico atual na gaveta; não entra nem sai do saldo do período"), "", "", "", "", "", ""].join(";"),
+        ...caixaFisico.itens
+          .filter((i) => i.quantidade > 0)
+          .map((i) => [`${i.tipo === 'nota' ? 'Nota' : 'Moeda'} de ${i.rotulo}`, "", `${i.quantidade}×`, formatarNumero(i.subtotal), "Dinheiro físico na gaveta", "", celula("Quantidade atual na gaveta"), "", "", "", "", "", ""].join(";")),
+        ["Total em notas", "", "", formatarNumero(caixaFisico.totalNotas), "Dinheiro físico na gaveta", "", "", "", "", "", "", "", ""].join(";"),
+        ["Total em moedas", "", "", formatarNumero(caixaFisico.totalMoedas), "Dinheiro físico na gaveta", "", "", "", "", "", "", "", ""].join(";"),
+        ["Total na gaveta", "", "", formatarNumero(caixaFisico.total), "Dinheiro físico na gaveta", "", celula("Não somar com os lançamentos do período"), "", "", "", "", "", ""].join(";"),
+      ]
+    : [];
+  return "\uFEFF" + [cab.join(";"), ...corpo, ...resumoAnteriores, ...resumoCaixaFisico].join("\r\n");
 }
 
 export function baixarArquivo(nome: string, conteudo: string, tipo = "text/csv;charset=utf-8") {
@@ -527,8 +555,23 @@ export function traduzirErro(e: unknown): string {
   if (msg.includes("semana atual")) {
     return "Funcionário só pode lançar do sábado da semana atual até hoje.";
   }
-  if (/row-level security|permission denied/i.test(msg)) {
-    return "Você não tem permissão para fazer isso.";
+  if (msg.includes("Acesso não liberado")) {
+    return "Seu acesso ainda não foi liberado. Se a conta acabou de ser criada, aguarde o administrador aprovar; funcionário também só entra no horário do turno (segunda a sexta, 07:00–17:30; sábado, 07:00–12:30).";
+  }
+  if (msg.includes("Fora do horário de acesso")) return msg;
+  const funcaoSemPermissao = msg.match(/permission denied for function ([a-z0-9_]+)/i);
+  if (funcaoSemPermissao) {
+    return `Faltou uma permissão interna do sistema (${funcaoSemPermissao[1]}). Isso é erro de configuração, não da sua conta: avise o administrador. O restante do caixa continua disponível.`;
+  }
+  if (/permission denied for table ([a-z0-9_]+)/i.test(msg)) {
+    const tabela = msg.match(/permission denied for table ([a-z0-9_]+)/i)?.[1];
+    return `Faltou uma permissão interna do sistema na tabela ${tabela}. Isso é erro de configuração, não da sua conta: avise o administrador.`;
+  }
+  if (/row-level security/i.test(msg)) {
+    return "O banco recusou esta ação para o seu tipo de acesso. Confira se você está no horário do turno e se a ação é permitida para o seu papel; se estiver tudo certo, avise o administrador.";
+  }
+  if (/permission denied/i.test(msg)) {
+    return "O banco recusou esta ação por falta de permissão interna. Avise o administrador informando o que você estava fazendo.";
   }
   if (msg.includes("client_id")) return "Este lançamento já foi registrado.";
   if (msg.includes("categorias_nome_key")) return "Já existe uma categoria com esse nome.";
@@ -536,6 +579,7 @@ export function traduzirErro(e: unknown): string {
   if (/violates check constraint/i.test(msg)) return "Algum campo tem um valor inválido.";
   if (/failed to fetch|network|abort|timeout/i.test(msg)) return "Sem resposta do servidor do caixa. Verifique a internet e tente de novo; se continuar, pode ser instabilidade ou bloqueio da rede.";
   if (/comprovante|Remova o comprovante|arquivo recebido|envio do comprovante/i.test(msg)) return msg;
+  if (/gaveta|denomina|Caixa físico|contagem/i.test(msg)) return msg;
   if (/vendas anteriores|Valor anterior|Mês de referência/i.test(msg)) return msg;
   if (/administrador|Perfil inválido|Usuário não encontrado|É preciso estar logado|Informe seu nome|Solicitação inválida|Muitas solicitações|Solicite o acesso|Acesso não liberado|Aparelho não aprovado/.test(msg)) {
     return msg;

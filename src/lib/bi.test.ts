@@ -6,7 +6,7 @@ import type { Lancamento, Meta } from './dados';
 const lancamentos: Lancamento[] = [
   {
     id: '1', client_id: 'a', data: '2026-12-14', tipo: 'entrada', valor: 500, forma: 'pix', parcelas: null,
-    descricao: 'Venda balcão', categoria_id: 'venda', criado_por: 'pessoa', criado_em: '2026-12-14T13:00:00Z',
+    descricao: 'Venda balcão', categoria_id: 'venda', criado_por: 'isaias', criado_em: '2026-12-14T13:00:00Z',
     alterado_por: null, alterado_em: null,
   },
   {
@@ -16,12 +16,12 @@ const lancamentos: Lancamento[] = [
   },
   {
     id: '3', client_id: 'c', data: '2026-12-15', tipo: 'saida', valor: 120, forma: 'dinheiro', parcelas: null,
-    descricao: 'Fornecedor', categoria_id: 'fornecedor', criado_por: 'pessoa', criado_em: '2026-12-15T15:00:00Z',
+    descricao: 'Fornecedor', categoria_id: 'fornecedor', criado_por: 'isaias', criado_em: '2026-12-15T15:00:00Z',
     alterado_por: null, alterado_em: null,
   },
   {
     id: '4', client_id: 'd', data: '2026-12-16', tipo: 'entrada', valor: 200, forma: 'debito', parcelas: null,
-    descricao: 'Serviço', categoria_id: 'servico', criado_por: 'pessoa', criado_em: '2026-12-16T12:00:00Z',
+    descricao: 'Serviço', categoria_id: 'servico', criado_por: 'isaias', criado_em: '2026-12-16T12:00:00Z',
     alterado_por: null, alterado_em: null,
   },
 ];
@@ -31,7 +31,7 @@ const metas: Meta[] = [{
 }];
 
 const nomeCategoria = (id: string) => ({ venda: 'Venda', fornecedor: 'Fornecedor', servico: 'Serviço' })[id] ?? id;
-const nomeAutor = (id: string | null) => ({ pessoa: 'Pessoa', funcionaria: 'Funcionária' })[id ?? ''] ?? '—';
+const nomeAutor = (id: string | null) => ({ isaias: 'Isaias', funcionaria: 'Funcionária' })[id ?? ''] ?? '—';
 
 describe('BI do caixa', () => {
   it('monta períodos de dia, semana, mês e ano', () => {
@@ -156,12 +156,12 @@ describe('valores anteriores no BI', () => {
     const xlsx = gerarXlsxPowerBI(linhasPowerBI(lancamentos, nomeCategoria, nomeAutor), r, periodo.titulo, 'Teste');
     const textoXlsx = new TextDecoder().decode(new Uint8Array(await xlsx.arrayBuffer()));
     expect(textoXlsx).toContain('ValoresAnteriores');
-    expect(textoXlsx).toContain('Entradas consideradas p/ meta');
+    expect(textoXlsx).toContain('Total p/ meta');
 
     const pdf = gerarPdfRelatorio({ periodoTitulo: periodo.titulo, filtrosTexto: 'Teste', geradoEm: new Date(), resumo: r });
     const textoPdf = new TextDecoder('latin1').decode(new Uint8Array(await pdf.arrayBuffer()));
     expect(textoPdf).toContain('Valores anteriores');
-    expect(textoPdf).toContain('Considerado p/ meta');
+    expect(textoPdf).toContain('Total p/ meta');
   });
 });
 
