@@ -1,0 +1,49 @@
+# CI gratuita (Pacote C1) — repositório público, GitHub Actions sem custo.
+# Rede de segurança do lote semanal: nada aqui publica, faz deploy ou
+# usa segredo. O build roda sem variáveis reais do Supabase de propósito.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificar:
+    name: Typecheck, testes, banco isolado, build e auditoria
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+      - name: Node fixado (mesma linha do build de produção)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+      - name: Instalar dependências pelo lockfile
+        run: npm ci
+      - name: Guard de segredos (nenhum segredo commitado)
+        run: node scripts/verificar-sem-segredos.mjs --estrito
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Testes unitários e de interface
+        run: npm test
+      - name: Testes de banco isolado (PGlite, sem dados reais)
+        run: npm run test:db
+      - name: Build de produção (sem variáveis reais)
+        run: npm run build
+      - name: Auditoria de dependências de produção
+        run: npm audit --omit=dev --audit-level=high
+      - name: Auditoria completa (informativa)
+        if: always()
+        continue-on-error: true
+        run: npm audit
