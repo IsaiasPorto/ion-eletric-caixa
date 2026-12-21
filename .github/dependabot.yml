@@ -1,0 +1,40 @@
+# Dependabot gratuito (Pacote C2): abre PRs de atualização para revisão.
+# Nada é atualizado nem mergeado sozinho — cada PR passa pelo CI e espera
+# aprovação humana, no ritmo do lote semanal.
+# Alertas de vulnerabilidade e "security updates" são interruptores do
+# painel do repositório (Settings > Security), separados deste arquivo.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: America/Bahia
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: 'deps'
+    groups:
+      # Minor/patch juntos num PR só, para não poluir a fila da loja.
+      # Major continua separado, porque pode quebrar e pede leitura.
+      minor-e-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: America/Bahia
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - github-actions
+    commit-message:
+      prefix: 'ci'

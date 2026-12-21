@@ -9,31 +9,19 @@
 -- A trava vale no banco (funções de identidade + RLS + trigger), não só
 -- na tela. Nenhuma senha é alterada e nenhuma conta é criada.
 --
--- ATENÇÃO (repositório público): os e-mails abaixo são placeholders
--- fictícios. Em produção, esta migration foi aplicada com os e-mails
--- reais fora do repositório; não reaplique este arquivo em produção sem
--- trocar os placeholders pelos valores reais, e nunca grave os e-mails
--- reais aqui.
+-- ATENÇÃO (histórico sanitizado em 2026-12-21): originalmente as identidades
+-- eram reconhecidas por e-mail (placeholders neste repositório). Isso foi
+-- abolido: máximo é só o UUID imutável (migration 202612211600) e o caminho
+-- secundário está encerrado. Aqui as funções negam todo mundo
+-- (fail-closed) para um replay nunca conceder poder por e-mail.
+-- Não reaplique migrations históricas em produção.
 
 -- ===== Identidades máximas =====
 
 -- Este usuário (por id) é a conta de e-mail da loja?
 create or replace function public.eh_usuario_conta_loja(p_user uuid)
 returns boolean language sql stable security definer set search_path = public as $$
-  select coalesce(
-    exists (
-      select 1 from auth.users u
-       where u.id = p_user
-         and public.normalizar_email_admin(u.email)
-             = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-    )
-    or exists (
-      select 1 from public.profiles p
-       where p.id = p_user
-         and public.normalizar_email_admin(p.email)
-             = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-    ),
-    false)
+  select false
 $$;
 revoke execute on function public.eh_usuario_conta_loja(uuid) from public, anon;
 grant execute on function public.eh_usuario_conta_loja(uuid)
@@ -42,20 +30,7 @@ grant execute on function public.eh_usuario_conta_loja(uuid)
 -- Este usuário (por id) é a conta pessoal, caminho secundário?
 create or replace function public.eh_usuario_admin_secundario(p_user uuid)
 returns boolean language sql stable security definer set search_path = public as $$
-  select coalesce(
-    exists (
-      select 1 from auth.users u
-       where u.id = p_user
-         and public.normalizar_email_admin(u.email)
-             = public.normalizar_email_admin('administrador-secundario@exemplo.com')
-    )
-    or exists (
-      select 1 from public.profiles p
-       where p.id = p_user
-         and public.normalizar_email_admin(p.email)
-             = public.normalizar_email_admin('administrador-secundario@exemplo.com')
-    ),
-    false)
+  select false
 $$;
 revoke execute on function public.eh_usuario_admin_secundario(uuid) from public, anon;
 grant execute on function public.eh_usuario_admin_secundario(uuid)
@@ -140,21 +115,5 @@ revoke execute on function public.definir_papel(uuid, text) from public;
 grant execute on function public.definir_papel(uuid, text)
   to anon, authenticated, service_role;
 
--- Garante o papel de administrador das duas contas, se já existirem.
--- (Não cria conta nenhuma; se um e-mail ainda não tiver cadastro, nada muda.)
-do $$
-declare v_id uuid;
-begin
-  for v_id in
-    select p.id
-      from public.profiles p
-     where public.normalizar_email_admin(p.email)
-           in (public.normalizar_email_admin('administrador-maximo@exemplo.com'),
-               public.normalizar_email_admin('administrador-secundario@exemplo.com'))
-  loop
-    insert into public.user_roles (user_id, role) values (v_id, 'admin')
-    on conflict (user_id) do update set role = 'admin';
-    perform public.marcar_ja_teve_admin();
-  end loop;
-end;
-$$;
+-- (Histórico sanitizado: nenhum papel/nome é concedido por e-mail aqui;
+-- a migration 202612211600 garante o máximo pelo UUID semeado.)

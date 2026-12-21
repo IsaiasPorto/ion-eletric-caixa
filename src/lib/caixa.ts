@@ -99,7 +99,7 @@ export function dataFutura(data: string, hoje: string = hojeBahia()): boolean {
  * O fechamento do dia é tratado à parte.
  */
 export function podeLancarNaData(data: string, papel: string | null, hoje: string = hojeBahia()): boolean {
-  if (dataFutura(data, hoje)) return false;
+  if (!dataValida(data) || !dataValida(hoje) || dataFutura(data, hoje)) return false;
   if (papel === "admin") return true;
   if (papel !== "funcionario") return false;
   return data >= inicioSemana(hoje) && data <= hoje;
@@ -190,6 +190,8 @@ export function parseValor(texto: string): number | null {
   let t = texto.replace(/R\$/gi, "").replace(/\s/g, "");
   if (t === "") return null;
   if (t.includes(",")) {
+    // Se houver ponto de milhar, ele deve separar grupos de três.
+    if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,2}$/.test(t)) return null;
     t = t.replace(/\./g, "").replace(",", ".");
   } else if (/^\d{1,3}(\.\d{3})+$/.test(t)) {
     t = t.replace(/\./g, "");
@@ -545,6 +547,7 @@ export function baixarArquivo(nome: string, conteudo: string, tipo = "text/csv;c
 export function traduzirErro(e: unknown): string {
   const msg =
     e && typeof e === "object" && "message" in e && typeof e.message === "string" ? e.message : "";
+  if (/^Nenhum registro foi alterado\.|^Os registros mudaram durante o carregamento\.|^O banco ainda não tem todas as colunas de Materiais\.|^Muitos registros para carregar\./.test(msg)) return msg;
   if (msg.includes("dinheiro_multiplo_de_50")) return MSG_DINHEIRO;
   if (msg.includes("Este dia está fechado")) {
     return "Este dia está fechado. Só o administrador pode alterar.";
@@ -573,6 +576,8 @@ export function traduzirErro(e: unknown): string {
   if (/permission denied/i.test(msg)) {
     return "O banco recusou esta ação por falta de permissão interna. Avise o administrador informando o que você estava fazendo.";
   }
+  if (msg.startsWith("Este lançamento já foi registrado com dados diferentes")) return msg;
+  if (/^Conflito de edição:|já foi cadastrad[oa] com dados diferentes|Bandeira não cadastrada|Bandeira inválida|Desconto manual inválido|Taxa do cartão inválida|Parcelas devem ser|Data de recebimento inválida|Só o administrador pode ajustar a data|Horário da venda|Muitas solicitações deste aparelho/.test(msg)) return msg;
   if (msg.includes("client_id")) return "Este lançamento já foi registrado.";
   if (msg.includes("categorias_nome_key")) return "Já existe uma categoria com esse nome.";
   if (msg.includes("fechamentos_pkey")) return "Este dia já está fechado.";

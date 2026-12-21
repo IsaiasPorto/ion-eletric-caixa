@@ -15,15 +15,15 @@ Aplicativo web em pt-BR para substituir o caderno de controle financeiro da loja
 ## Funcionalidades
 
 - Novas contas sem PIN: a pessoa solicita acesso no próprio aparelho e o administrador aprova/recusa/revoga em Configurações. O segredo do aparelho fica no navegador; no banco fica só o hash. Solicitação expira em 7 dias e a autorização aprovada vale por **1 mês (30 dias)**, sem renovação silenciosa por uso: vencida, a pessoa solicita de novo e o administrador aprova outra vez. Aparelhos aprovados antes da regra tiveram o vencimento limitado a 30 dias da aprovação (carência mínima de 7 dias na transição). A tela avisa quando faltam 3 dias ou menos.
-- Contas antigas por e-mail e senha continuam funcionando, com confirmação e recuperação de senha.
-- Perfis administrador/chefe e funcionário; troca de usuário; **Sair** bloqueia o aparelho neste navegador e exige nova aprovação, além da revogação pelo administrador.
+- Contas por e-mail e senha continuam funcionando com recuperação de senha; conta nova confirma o e-mail pelo link e ainda aguarda aprovação do administrador. O administrador máximo é reconhecido pelo UUID imutável no banco, nunca pelo e-mail.
+- Perfis administrador/chefe e funcionário; **Sair**, **Trocar usuário** e bloquear revogam a aprovação do aparelho ativo no servidor antes de limpar o navegador (exige nova aprovação para voltar; outro aparelho conhecido não é revogado), além da revogação pelo administrador. Se a rede falhar, a revogação fica pendente e é tentada ao reabrir, com aviso na tela.
 - Visões por dia, mês e ano no fuso `America/Bahia`.
 - Histórico agrupado Ano → Mês → Dia → Lançamentos, com totais por nível e filtros de texto, tipo, forma, categoria e autor mantendo o caminho visível.
 - A semana da loja vai de **sábado a sexta** (o sábado seguinte abre um novo ciclo): botões rápidos do dia, regra de funcionário lançar do sábado da semana atual até hoje, período “Semana” dos Relatórios/BI, agrupamento semanal da evolução e ordem dos dias da semana seguem esse ciclo. A regra de funcionário é validada no banco e lançamento retroativo é marcado.
 - **Dia futuro não recebe lançamento de ninguém, nem do administrador** (America/Bahia): botões rápidos, dias do mês e meses do ano futuros aparecem cinza/bloqueados, seta e campos de data/mês/ano não avançam além de hoje, edição não move para o futuro e o banco rejeita INSERT/UPDATE com data futura. O dia libera à meia-noite da Bahia.
 - Linha fixa de lançamento no topo do dia, com OK/Enter, foco de volta ao valor e tabela abaixo.
 - Entrada/saída; Débito, Crédito (com parcelas), Pix e Dinheiro separados.
-- Entrada em dinheiro somente em múltiplos de R$ 50 a partir de R$ 50, validado na tela e no banco.
+- Dinheiro físico: valores formáveis com as notas e moedas da gaveta (múltiplos de R$ 0,05), com detalhamento por denominação, conferência de troco e validação no banco.
 - Totais, gráficos, metas mensal/anual sobre entradas brutas, realizado/restante/percentual. O administrador pode configurar, por mês, **vendas anteriores ao site / fora do caixa**: valor manual somente do que ainda não está lançado, somado à meta e mostrado separado como “Valores anteriores” no Caixa Mês/Ano, Relatórios/BI, PDF, XLSX e CSVs. Não vira lançamento e não entra em saldo, ticket, melhor dia ou forma de pagamento; se uma venda externa depois for lançada, o valor externo deve ser reduzido na mesma quantia para não duplicar. Migration `202612161045_vendas_anteriores.sql` aplicada no Supabase próprio em 2026-12-16, com RLS de leitura para membros, escrita somente por RPC de administrador, auditoria e realtime.
 - Editar/excluir com confirmação, autor e horário de criação/alteração.
 - Busca/filtros, resumo copiável, exportação CSV, fechamento/reabertura do dia.
@@ -52,6 +52,7 @@ npm install
 cp .env.example .env.local
 npm run dev
 npm test
+npm run test:db
 npm run build
 ```
 
@@ -59,6 +60,10 @@ Variáveis necessárias (valores ficam no provedor de deploy, nunca em commit):
 
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_PUBLISHABLE_KEY`
+
+## Revisão de integridade — 21/12/2026
+
+Veja [REVISAO_2026-12-21.md](REVISAO_2026-12-21.md) para as correções, os testes e o roteiro de implantação. A migration nova é incremental: aplique-a **antes** da nova versão do frontend, em homologação primeiro. Não reaplique automaticamente migrations antigas; este ZIP não contém o esquema base completo nem as credenciais reais.
 
 ## Deploy
 
@@ -196,3 +201,21 @@ Correção do balcão: o preço por barra deixou de ser calculado. Em **Tubos**,
 ## Rolagem no computador + aba reabre no topo (2026-12-18)
 
 Correções de rolagem no desktop (rodinha livre sobre campos number/date/month, fundo do modal travado, formulário de Materiais trazido à vista ao cadastrar/editar) e, ao sair de uma aba e voltar, ela reabre no topo e na seção inicial. Testes e build aprovados.
+
+## P0 de segurança: identidade por UUID e revogação na saída (2026-12-21, local, aguardando aplicação)
+
+Correções preparadas localmente, **sem aplicar migration nem publicar** (outro agente faz backup/aplicação/publicação depois, seguindo o roteiro em `supabase/README.md`):
+
+- Migration `202612211600_identidade_admin_maximo_uuid.sql`: cria `public.identidade_admin_maximo` (RLS sem policies, sem grant para `anon`/`authenticated`, linha imutável), semeia o UUID do administrador máximo uma única vez a partir da regra antiga vigente — abortando a transação inteira se não houver exatamente um candidato — e redefine `eh_usuario_conta_loja`/`eh_admin_maximo`/proteções para usar só o UUID. Remove o trigger de auto-confirmação de e-mail (contas existentes intactas) e faz `revogar_proprio_dispositivo()` retornar boolean explícito. Isaias segue administrador comum; Ionilson segue máximo; boletos/backup seguem só do máximo.
+- Frontend: sair/trocar/bloquear revoga o aparelho ativo no servidor antes de limpar o local; falha de rede gera fila de revogação pendente tentada ao reabrir e aviso honesto, sem prender o usuário. Trocar para outro aparelho conhecido não revoga esse outro. Cadastro por e-mail agora confirma pelo link (com reenvio) e depois aguarda aprovação.
+- Versionamento sanitizado: `supabase/config.toml`, `supabase/README.md`, `supabase/MIGRATIONS.md`, `supabase/baseline/README.md` e `scripts/dump-baseline-sanitizado.sh`. Migrations históricas de identidade/e-mail foram sanitizadas para nunca conceder por e-mail nem travar replay por placeholder. Baseline completo continua pendente de captura de produção (procedimento documentado); nenhum e-mail/UUID real no repositório.
+- Testes: `tests/identidade-admin-maximo-db.mjs` (PGlite: UUID certo/errado, mesmo e-mail com UUID diferente negado, admin comum não máximo, deslogado negado, signup não auto-confirmado, logout revoga e reuso negado, aborto com zero/múltiplos candidatos, bootstrap, idempotência) ligado ao `npm run test:db`, além de testes unitários de revogação/fila pendente em `src/lib/dispositivo.test.ts`.
+
+## Pacote C gratuito: CI, vigias, build-info e uptime (2026-12-21, aguardando lote)
+
+Preparado localmente, **sem push** (o lote semanal leva junto com os demais pacotes aprovados; nada pago, nenhuma conta externa, nenhum segredo nos workflows). Detalhe e passos de ativação no painel em `docs/ci-seguranca-uptime.md`:
+
+- CI gratuita (`.github/workflows/ci.yml`): push na `main`/PR roda `npm ci`, guard de segredos, typecheck, testes, `test:db` isolado, build sem variáveis reais e `npm audit` (alta/crítica em produção barra). Node fixado na linha 26. Localmente, `npm run check` repete o roteiro antes de publicar.
+- Dependabot (`.github/dependabot.yml`): PRs semanais de npm e GitHub Actions para revisão humana, sem merge automático. CodeQL (`.github/workflows/codeql.yml`, `security-extended`) em push/PR/semanal. Secret scanning, push protection e alertas do Dependabot são interruptores do painel do GitHub (passo a passo no documento acima); o guard local `scripts/verificar-sem-segredos.mjs` complementa sem imprimir valor achado.
+- Build-info discreto no login, rodapé e tela de erro (`Versão vX.Y.Z · commit · data`) e meta `ion-build` no HTML, só com valores sanitizados (versão, commit curto, ambiente de lista fixa, data) — nenhuma chave ou dado da loja.
+- Uptime sem conta externa (`.github/workflows/uptime.yml`): a cada 30 min o GitHub confere HTTP 200 + título do site público; alerta por e-mail do GitHub para quem acompanha o repositório. Não faz login nem prova o Supabase — limite registrado no documento.

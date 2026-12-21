@@ -3,26 +3,16 @@
 -- sem acesso à Área do Administrador/boletos. A conta da loja não pode
 -- ser removida, rebaixada nem ter o nome trocado por terceiros.
 --
--- ATENÇÃO (repositório público): o e-mail abaixo é placeholder fictício.
--- Em produção, esta migration foi aplicada com o e-mail real da conta
--- recriada fora do repositório; nunca grave o e-mail real aqui.
+-- ATENÇÃO (histórico sanitizado em 2026-12-21): originalmente a conta era
+-- reconhecida por e-mail (placeholder neste repositório). Isso foi abolido:
+-- máximo é só o UUID imutável semeado em 202612211600 a partir da regra
+-- antiga vigente em produção. Aqui a função nega todo mundo (fail-closed)
+-- para um replay nunca conceder poder por e-mail nem travar sem a conta.
+-- Não reaplique migrations históricas em produção.
 
 create or replace function public.eh_usuario_conta_loja(p_user uuid)
 returns boolean language sql stable security definer set search_path = public as $$
-  select coalesce(
-    exists (
-      select 1 from auth.users u
-       where u.id = p_user
-         and public.normalizar_email_admin(u.email)
-             = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-    )
-    or exists (
-      select 1 from public.profiles p
-       where p.id = p_user
-         and public.normalizar_email_admin(p.email)
-             = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-    ),
-    false)
+  select false
 $$;
 revoke execute on function public.eh_usuario_conta_loja(uuid) from public, anon;
 grant execute on function public.eh_usuario_conta_loja(uuid)
@@ -144,21 +134,5 @@ revoke execute on function public.alterar_nome_usuario(uuid, text, text) from pu
 grant execute on function public.alterar_nome_usuario(uuid, text, text)
   to anon, authenticated, service_role;
 
--- Garante Ionilson como nome e admin; conta pessoal permanece admin comum.
-do $$
-declare v_loja uuid;
-begin
-  select p.id into v_loja
-    from public.profiles p
-   where public.normalizar_email_admin(p.email)
-         = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-   limit 1;
-  if v_loja is null then
-    raise exception 'Conta da loja não encontrada para definir o administrador máximo.';
-  end if;
-  update public.profiles set nome = 'Ionilson' where id = v_loja;
-  insert into public.user_roles (user_id, role) values (v_loja, 'admin')
-  on conflict (user_id) do update set role = 'admin';
-  perform public.marcar_ja_teve_admin();
-end;
-$$;
+-- (Histórico sanitizado: nenhum papel/nome é concedido por e-mail aqui;
+-- a migration 202612211600 garante o máximo pelo UUID semeado.)

@@ -43,10 +43,10 @@
 .fin-negativo { color: var(--vermelho); }
 .fin-excluir { color: var(--vermelho); }
 
-/* Saldo consolidado: 4 cartões simétricos (2×2 no celular) */
+/* Disponível em destaque e indicadores de composição responsivos. */
 .fin-saldo-grade {
   display: grid; gap: 12px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .fin-saldo-cartao {
   display: grid; gap: 4px; align-content: start; min-width: 0;
@@ -202,6 +202,7 @@
 @media (max-width: 900px) {
   .fin-grade { grid-template-columns: minmax(0, 1fr); }
   .fin-saldo-grade { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fin-saldo-grade .fin-saldo-total { grid-column: 1 / -1; grid-row: 1; }
 }
 @media (max-width: 560px) {
   .fin-secao { padding: 18px 16px; }

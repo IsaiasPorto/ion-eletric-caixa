@@ -54,10 +54,40 @@ describe('BI do caixa', () => {
     expect(r.metaPercentual).toBe(50);
     expect(r.metaRestante).toBe(1000);
     expect(r.porForma.find((f) => f.chave === 'pix')?.participacaoEntradas).toBe(50);
-    expect(r.porCategoria[0]).toMatchObject({ rotulo: 'Venda', entradas: 800 });
+    expect(r.porCategoria[0]).toMatchObject({ rotulo: 'Venda', entradas: 800, participacaoEntradas: 80, participacaoSaidas: 0 });
+    expect(r.porCategoria.find((g) => g.rotulo === 'Fornecedor')).toMatchObject({
+      entradas: 0,
+      saidas: 120,
+      participacaoEntradas: 0,
+      participacaoSaidas: 100,
+    });
     expect(r.porDiaSemana.map((g) => g.rotulo)).toEqual(['Sábado', 'Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta']);
     expect(r.porDiaSemana[2].entradas).toBe(500); // segunda, terceira posição do ciclo da loja
     expect(r.evolucao).toHaveLength(31);
+  });
+
+  it('calcula participação de categorias em bases separadas de entradas e saídas', () => {
+    const periodo = periodoPreset('mes', '2026-12-16');
+    const extras: Lancamento[] = [
+      {
+        id: '5', client_id: 'e', data: '2026-12-16', tipo: 'saida', valor: 80, forma: 'dinheiro', parcelas: null,
+        descricao: 'Retirada', categoria_id: 'retirada', criado_por: 'isaias', criado_em: '2026-12-16T13:00:00Z',
+        alterado_por: null, alterado_em: null,
+      },
+      {
+        id: '6', client_id: 'f', data: '2026-12-16', tipo: 'saida', valor: 0.01, forma: 'pix', parcelas: null,
+        descricao: 'Ajuste pequeno', categoria_id: 'ajuste', criado_por: 'isaias', criado_em: '2026-12-16T14:00:00Z',
+        alterado_por: null, alterado_em: null,
+      },
+    ];
+    const nomes = (id: string) => ({ ...Object.fromEntries(['venda', 'fornecedor', 'servico'].map((k) => [k, nomeCategoria(k)])), retirada: 'Retirada', ajuste: 'Ajuste' })[id] ?? id;
+    const r = calcularBI([...lancamentos, ...extras], periodo, metas, nomes, nomeAutor);
+
+    expect(r.porCategoria.find((g) => g.rotulo === 'Fornecedor')?.participacaoSaidas).toBeCloseTo(59.997, 3);
+    expect(r.porCategoria.find((g) => g.rotulo === 'Retirada')?.participacaoSaidas).toBeCloseTo(39.998, 3);
+    expect(r.porCategoria.find((g) => g.rotulo === 'Ajuste')?.participacaoSaidas).toBeGreaterThan(0);
+    expect(r.porCategoria.find((g) => g.rotulo === 'Ajuste')?.participacaoSaidas).toBeLessThan(0.1);
+    expect(calcularBI([], periodo, metas, nomes, nomeAutor).porCategoria).toEqual([]);
   });
 
   it('agrupa evolução semanal em ciclos de sábado a sexta', () => {

@@ -1,0 +1,127 @@
+# Configuração reproduzível do Supabase — Project M / Ion Eletric.
+# Sem segredos: nada de service_role, senha de banco, SMTP ou captcha aqui.
+# Valores que só existem no painel (SMTP próprio, captcha, MFA obrigatório,
+# PITR/backup) estão documentados em supabase/README.md como pendência de
+# conferência — este arquivo NÃO prova o estado atual do painel.
+# Antes de `supabase start`/`supabase link`, confirme no painel a versão
+# maior do Postgres do projeto e ajuste [db] major_version se diferir.
+
+project_id = "ion-eletric-caixa"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+# Confirmar no painel (Database → Settings) antes de usar localmente.
+major_version = 15
+
+[db.pooler]
+enabled = false
+port = 54329
+pool_mode = "transaction"
+default_pool_size = 20
+max_client_conn = 100
+
+[realtime]
+enabled = true
+
+[studio]
+enabled = true
+port = 54323
+api_url = "http://127.0.0.1"
+
+[inbucket]
+enabled = true
+port = 54324
+
+[storage]
+enabled = true
+file_size_limit = "10MiB"
+
+# Bucket privado de comprovantes (criado também pela migration
+# 202612161255; aqui fica a intenção reproduzível para ambiente novo).
+[storage.buckets.comprovantes-saidas]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf"]
+
+[auth]
+enabled = true
+site_url = "https://project-m-caixa.vercel.app"
+additional_redirect_urls = [
+  "https://project-m-caixa.vercel.app/redefinir-senha",
+  "http://localhost:5173",
+  "http://localhost:5173/redefinir-senha",
+]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = true
+enable_anonymous_sign_ins = false
+minimum_password_length = 8
+# "" = sem exigência extra de composição; a tela já exige 8+ caracteres.
+password_requirements = ""
+
+# B4 (grátis): sessão de e-mail com teto de 7 dias e inatividade de
+# 72h; trocar a senha derruba todas as sessões (logout global na tela
+# de redefinição). Aparelho aprovado sem PIN não usa sessão de e-mail
+# e não é afetado. Conferir/aplicar no painel: este arquivo é a
+# intenção versionada, não prova o estado do projeto hospedado.
+[auth.sessions]
+timebox = "168h"
+inactivity_timeout = "72h"
+single_session_per_user = false
+
+[auth.email]
+enable_signup = true
+# P0: cadastro novo confirma o e-mail (prova de posse). Sem auto-confirmação
+# por trigger (removido na migration 202612211600). Confirmar no painel que
+# "Confirm email" está ligado (mailer_autoconfirm = false).
+double_confirm_changes = true
+enable_confirmations = true
+secure_password_change = true
+max_frequency = "60s"
+otp_length = 6
+otp_expiry = 3600
+
+# B1 (grátis): limites por IP apertados para o tamanho da loja (poucos
+# IPs, login de e-mail só de administradores; funcionário entra por
+# aparelho aprovado, limitado no banco por origem). Valores por janela
+# padrão do Supabase Auth (5 min, exceto e-mail/hora). Captcha continua
+# desligado: exige chaves no painel (pendência documentada, sem custo
+# se um dia ligarem Turnstile/hCaptcha gratuito).
+[auth.rate_limit]
+email_sent = 2
+sms_sent = 30
+anonymous_users = 30
+token_refresh = 60
+sign_in_sign_ups = 15
+token_verifications = 15
+web3 = 30
+
+# Captcha desligado por enquanto: ligar exige chave do provedor no painel
+# (segredo fora do repo) e ajuste do frontend. Pendência em supabase/README.md.
+[auth.captcha]
+enabled = false
+provider = "hcaptcha"
+
+[auth.mfa]
+max_enrolled_factors = 10
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
+[auth.sms]
+enable_signup = false
+enable_confirmations = false
+
+[edge_runtime]
+enabled = true
+policy = "per_worker"

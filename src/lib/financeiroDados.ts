@@ -32,6 +32,7 @@
 // - backup: RPC exportar_backup() + tabela backup_registros (opcional)
 
 import { supabase } from './supabase';
+import { carregarTodasPaginas, confirmarMutacao } from './paginacao';
 import {
   FORMAS,
   fimMes,
@@ -41,6 +42,10 @@ import {
   type Forma,
 } from './caixa';
 import { carregarSaldoCaixaFisico } from './caixaFisico';
+import {
+  limparChavesIdempotentes,
+  obterChaveIdempotente,
+} from './idempotencia';
 import {
   BANDEIRAS,
   bandeiraValida,
@@ -100,6 +105,8 @@ export interface ContaReceber {
   forma: string | null;
   criadoPor: string | null;
   criadoEm: string | null;
+  /** Versão otimista de edição (null antes da migration A5). */
+  versao?: number | null;
 }
 
 export interface ContaFixa {
@@ -110,6 +117,7 @@ export interface ContaFixa {
   valor: number;
   diaVencimento: number; // 1..28 (regra do banco)
   ativa: boolean;
+  versao?: number | null;
 }
 
 export interface SaldoConta {
@@ -118,6 +126,7 @@ export interface SaldoConta {
   saldo: number;
   atualizadoEm: string | null;
   atualizadoPor: string | null;
+  versao?: number | null;
 }
 
 export interface RecebivelCartao {
@@ -142,6 +151,8 @@ export interface RecebivelCartao {
   dataRecebimento: string;
   /** true quando taxa/líquido/data vieram gravados no lançamento. */
   doLancamento: boolean;
+  /** Versão otimista do lançamento (null antes da migration A5). */
+  versao?: number | null;
 }
 
 export interface CartaoResumo {
@@ -344,8 +355,6 @@ export async function salvarConfigTaxas(
     ...(atualizadoPor ? { atualizado_por: atualizadoPor } : {}),
     atualizado_em: new Date().toISOString(),
   };
-  // Bandeiras primeiro: se a tabela ainda não existir, nada é salvo pela
-  // metade fingindo que a bandeira gravou.
   const linhasBandeiras = cfg.bandeiras.map((b) => ({
     bandeira: b.bandeira,
     rotulo: b.rotulo,
@@ -357,21 +366,13 @@ export async function salvarConfigTaxas(
     ...(atualizadoPor ? { atualizado_por: atualizadoPor } : {}),
     atualizado_em: new Date().toISOString(),
   }));
-  const upsertBandeiras = await supabase
-    .from('config_taxas_bandeiras')
-    .upsert(linhasBandeiras, { onConflict: 'bandeira' });
-  if (upsertBandeiras.error) {
-    throw new Error(traduzirErroFinanceiro(upsertBandeiras.error, 'Salvar as taxas por bandeira'));
+  const { error } = await supabase.rpc('salvar_taxas_atomico', {
+    p_geral: valores, p_bandeiras: linhasBandeiras,
+  });
+  if (error) {
+    if (ehAusente(error)) throw new Error('Atualize o banco com a migration de integridade de 21/12 antes de salvar taxas. Nenhuma taxa foi alterada.');
+    throw new Error(traduzirErroFinanceiro(error, 'Salvar as taxas'));
   }
-  // config_taxas é linha única (id boolean true, semeada pela migration).
-  const upsert = await supabase.from('config_taxas').upsert({ id: true, ...valores });
-  if (!upsert.error) return;
-  if (!ehAusente(upsert.error)) {
-    throw new Error(traduzirErroFinanceiro(upsert.error, 'Salvar as taxas'));
-  }
-  // Fallback: colunas em loja_configuracao (linha única id = true).
-  const { error } = await supabase.from('loja_configuracao').update(valores).eq('id', true);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Salvar as taxas'));
 }
 
 // ---------------------------------------------------------------------------
@@ -389,14 +390,14 @@ export async function carregarGaveta(): Promise<Resultado<number>> {
 
 export async function carregarSaldosContas(): Promise<Resultado<SaldoConta[]>> {
   try {
-    const { data, error } = await supabase.from('saldos_contas').select('*').order('nome');
-    if (error) throw error;
+    const data = await carregarTodasPaginas((de, ate) => supabase.from('saldos_contas').select('*', { count: 'exact' }).order('nome').order('id').range(de, ate));
     return ok(((data ?? []) as Record<string, unknown>[]).map((l) => ({
       id: texto(l.id),
       nome: texto(l.nome) || 'Conta',
       saldo: numero(l.saldo),
       atualizadoEm: textoOuNull(l.atualizado_em),
       atualizadoPor: textoOuNull(l.atualizado_por),
+      versao: l.versao == null ? null : numero(l.versao),
     })));
   } catch (e) {
     return falha(e, 'Saldos em banco', []);
@@ -405,22 +406,53 @@ export async function carregarSaldosContas(): Promise<Resultado<SaldoConta[]>> {
 
 export async function salvarSaldoConta(args: {
   id?: string | null; nome: string; saldo: number; atualizadoPor: string;
+  versaoEsperada?: number | null;
 }): Promise<void> {
-  const valores = {
-    nome: args.nome.trim(),
-    saldo: deCentavos(centavos(args.saldo)),
-    atualizado_em: new Date().toISOString(),
-    atualizado_por: args.atualizadoPor,
-  };
-  const { error } = args.id
-    ? await supabase.from('saldos_contas').update(valores).eq('id', args.id)
-    : await supabase.from('saldos_contas').insert(valores);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Salvar o saldo em banco'));
+  const nome = args.nome.trim();
+  const saldo = deCentavos(centavos(args.saldo));
+  if (args.id) {
+    const { error } = await supabase.rpc('atualizar_saldo_conta_conflito', {
+      p_id: args.id, p_versao_esperada: args.versaoEsperada ?? null,
+      p_nome: nome, p_saldo: saldo,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw new Error(traduzirErroFinanceiro(error, 'Atualizar o saldo'));
+    confirmarMutacao(await supabase.from('saldos_contas').update({
+      nome, saldo,
+      atualizado_em: new Date().toISOString(),
+      atualizado_por: args.atualizadoPor,
+    }).eq('id', args.id).select('id'));
+    return;
+  }
+  // Idempotente (A4): repetir após timeout devolve a conta original.
+  const { error } = await supabase.rpc('criar_saldo_conta_idempotente', {
+    p_client_id: obterChaveIdempotente('saldo-conta'),
+    p_nome: nome, p_saldo: saldo,
+  });
+  if (error) {
+    if (!ehAusente(error)) throw new Error(traduzirErroFinanceiro(error, 'Cadastrar a conta'));
+    confirmarMutacao(await supabase.from('saldos_contas').insert({
+      nome, saldo,
+      atualizado_em: new Date().toISOString(),
+      atualizado_por: args.atualizadoPor,
+    }).select('id'));
+  }
+  limparChavesIdempotentes('saldo-conta');
 }
 
-export async function excluirSaldoConta(id: string): Promise<void> {
-  const { error } = await supabase.from('saldos_contas').delete().eq('id', id);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Excluir a conta'));
+export async function excluirSaldoConta(
+  id: string,
+  versaoEsperada?: number | null,
+): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('excluir_registro_financeiro_conflito', {
+      p_tabela: 'saldos_contas', p_id: id,
+      p_versao_esperada: versaoEsperada ?? null,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw error;
+    confirmarMutacao(await supabase.from('saldos_contas').delete().eq('id', id).select('id'));
+  } catch (e) { if (e instanceof Error) throw e; throw new Error(traduzirErroFinanceiro(e, 'Excluir a conta')); }
 }
 
 // ---------------------------------------------------------------------------
@@ -438,17 +470,16 @@ function normalizarContaReceber(l: Record<string, unknown>): ContaReceber {
     forma: textoOuNull(l.forma),
     criadoPor: textoOuNull(l.criado_por),
     criadoEm: textoOuNull(l.criado_em),
+    versao: l.versao == null ? null : numero(l.versao),
   };
 }
 
 export async function carregarContasReceber(): Promise<Resultado<ContaReceber[]>> {
   try {
-    const { data, error } = await supabase
-      .from('contas_receber').select('*')
+    const data = await carregarTodasPaginas((de, ate) => supabase
+      .from('contas_receber').select('*', { count: 'exact' })
       .order('recebido_em', { ascending: true, nullsFirst: true })
-      .order('vencimento', { ascending: true })
-      .limit(1000);
-    if (error) throw error;
+      .order('vencimento', { ascending: true }).order('id').range(de, ate));
     return ok(((data ?? []) as Record<string, unknown>[]).map(normalizarContaReceber));
   } catch (e) {
     return falha(e, 'Contas a receber', []);
@@ -458,33 +489,70 @@ export async function carregarContasReceber(): Promise<Resultado<ContaReceber[]>
 export async function criarContaReceber(args: {
   cliente: string; descricao: string; valor: number; vencimento: string; criadoPor: string;
 }): Promise<void> {
-  const { error } = await supabase.from('contas_receber').insert({
-    cliente: args.cliente.trim(),
-    descricao: args.descricao.trim(),
-    valor: deCentavos(centavos(args.valor)),
-    vencimento: args.vencimento,
-    criado_por: args.criadoPor,
+  // Idempotente (A4): a chave pendente só limpa após confirmação.
+  const { error } = await supabase.rpc('criar_conta_receber_idempotente', {
+    p_client_id: obterChaveIdempotente('conta-receber'),
+    p_cliente: args.cliente.trim(),
+    p_descricao: args.descricao.trim(),
+    p_valor: deCentavos(centavos(args.valor)),
+    p_vencimento: args.vencimento,
   });
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Cadastrar a conta a receber'));
+  if (error) {
+    if (!ehAusente(error)) throw new Error(traduzirErroFinanceiro(error, 'Cadastrar a conta a receber'));
+    const direto = await supabase.from('contas_receber').insert({
+      cliente: args.cliente.trim(),
+      descricao: args.descricao.trim(),
+      valor: deCentavos(centavos(args.valor)),
+      vencimento: args.vencimento,
+      criado_por: args.criadoPor,
+    });
+    if (direto.error) throw new Error(traduzirErroFinanceiro(direto.error, 'Cadastrar a conta a receber'));
+  }
+  limparChavesIdempotentes('conta-receber');
 }
 
-export async function marcarContaRecebida(id: string, forma: string, hoje: string): Promise<void> {
-  const { error } = await supabase.from('contas_receber')
-    .update({ recebido_em: hoje, forma })
-    .eq('id', id);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Marcar como recebido'));
+export async function marcarContaRecebida(
+  id: string, forma: string, hoje: string, versaoEsperada?: number | null,
+): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('definir_recebimento_conta_conflito', {
+      p_id: id, p_versao_esperada: versaoEsperada ?? null,
+      p_recebido_em: hoje, p_forma: forma,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw error;
+    confirmarMutacao(await supabase.from('contas_receber').update({ recebido_em: hoje, forma })
+      .eq('id', id).select('id'));
+  } catch (e) { if (e instanceof Error) throw e; throw new Error(traduzirErroFinanceiro(e, 'Marcar como recebido')); }
 }
 
-export async function desfazerContaRecebida(id: string): Promise<void> {
-  const { error } = await supabase.from('contas_receber')
-    .update({ recebido_em: null, forma: null })
-    .eq('id', id);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Reabrir a conta'));
+export async function desfazerContaRecebida(
+  id: string, versaoEsperada?: number | null,
+): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('definir_recebimento_conta_conflito', {
+      p_id: id, p_versao_esperada: versaoEsperada ?? null,
+      p_recebido_em: null, p_forma: null,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw error;
+    confirmarMutacao(await supabase.from('contas_receber').update({ recebido_em: null, forma: null })
+      .eq('id', id).select('id'));
+  } catch (e) { if (e instanceof Error) throw e; throw new Error(traduzirErroFinanceiro(e, 'Reabrir a conta')); }
 }
 
-export async function excluirContaReceber(id: string): Promise<void> {
-  const { error } = await supabase.from('contas_receber').delete().eq('id', id);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Excluir a conta a receber'));
+export async function excluirContaReceber(
+  id: string, versaoEsperada?: number | null,
+): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('excluir_registro_financeiro_conflito', {
+      p_tabela: 'contas_receber', p_id: id,
+      p_versao_esperada: versaoEsperada ?? null,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw error;
+    confirmarMutacao(await supabase.from('contas_receber').delete().eq('id', id).select('id'));
+  } catch (e) { if (e instanceof Error) throw e; throw new Error(traduzirErroFinanceiro(e, 'Excluir a conta a receber')); }
 }
 
 // ---------------------------------------------------------------------------
@@ -497,25 +565,31 @@ export async function carregarCartao(hoje: string, config: ConfigTaxas): Promise
     semTaxaMes: 0, porBandeira: [],
   };
   // Janela larga: crédito parcelado pode cair muitos meses depois da venda.
-  const desde = somarDias(hoje, -760);
-  const colunasBandeira = 'id,data,valor,forma,parcelas,descricao,bandeira,taxa_percentual,taxa_manual,taxa_desconto_valor,valor_liquido,data_recebimento';
+  const desde = somarDias(hoje, -(90 + (24 - 1) * 30));
+  const colunasBandeira = 'id,data,valor,forma,parcelas,descricao,bandeira,taxa_percentual,taxa_manual,taxa_desconto_valor,valor_liquido,data_recebimento,versao';
   const colunasNovas = 'id,data,valor,forma,parcelas,descricao,taxa_percentual,valor_liquido,data_recebimento';
   const colunasBase = 'id,data,valor,forma,parcelas,descricao';
   try {
-    let consulta = await supabase.from('lancamentos').select(colunasBandeira)
-      .eq('tipo', 'entrada').in('forma', ['debito', 'credito'])
-      .gte('data', desde).order('data', { ascending: false }).limit(5000);
-    if (consulta.error && ehAusente(consulta.error)) {
-      consulta = await supabase.from('lancamentos').select(colunasNovas)
-        .eq('tipo', 'entrada').in('forma', ['debito', 'credito'])
-        .gte('data', desde).order('data', { ascending: false }).limit(5000) as typeof consulta;
+    const consultar = (colunas: string) => carregarTodasPaginas((de, ate) => {
+      const q = supabase.from('lancamentos').select(colunas, { count: 'exact' })
+        .eq('tipo', 'entrada').in('forma', ['debito', 'credito']).lte('data', hoje);
+      // Recebimento manual futuro também entra, ainda que a venda seja antiga.
+      const filtrada = colunas.includes('data_recebimento')
+        ? q.or(`data.gte.${desde},data_recebimento.gte.${hoje}`)
+        : q.gte('data', desde);
+      return filtrada.order('data', { ascending: false }).order('id').range(de, ate);
+    });
+    let registros;
+    try {
+      registros = await consultar(colunasBandeira);
+    } catch (e) {
+      if (!ehAusente(e)) throw e;
+      try { registros = await consultar(colunasNovas); }
+      catch (e2) {
+        if (!ehAusente(e2)) throw e2;
+        registros = await consultar(colunasBase);
+      }
     }
-    if (consulta.error && ehAusente(consulta.error)) {
-      consulta = await supabase.from('lancamentos').select(colunasBase)
-        .eq('tipo', 'entrada').in('forma', ['debito', 'credito'])
-        .gte('data', desde).order('data', { ascending: false }).limit(5000) as typeof consulta;
-    }
-    if (consulta.error) throw consulta.error;
 
     const iniMes = inicioMes(hoje);
     const fimDoMes = fimMes(hoje);
@@ -523,7 +597,7 @@ export async function carregarCartao(hoje: string, config: ConfigTaxas): Promise
     const itensBandeira: ItemCartaoBandeira[] = [];
     let taxasMesC = 0; let brutoMesC = 0; let liquidoMesC = 0; let qtdMes = 0; let semTaxaMes = 0;
 
-    for (const linha of (consulta.data ?? []) as unknown as Record<string, unknown>[]) {
+    for (const linha of registros as unknown as Record<string, unknown>[]) {
       const forma = texto(linha.forma) as 'debito' | 'credito';
       const dataVenda = texto(linha.data);
       const bruto = numero(linha.valor);
@@ -577,6 +651,7 @@ export async function carregarCartao(hoje: string, config: ConfigTaxas): Promise
         liquido,
         dataRecebimento,
         doLancamento: taxaGravada !== null || liquidoGravado !== null || dataGravada !== null,
+        versao: linha.versao == null ? null : numero(linha.versao),
       });
     }
     aCair.sort((a, b) =>
@@ -607,14 +682,23 @@ export async function carregarCartao(hoje: string, config: ConfigTaxas): Promise
 export async function atualizarTaxaLancamento(
   lancamentoId: string,
   descontoValor: number | null,
+  versaoEsperada?: number | null,
 ): Promise<void> {
   const valores = descontoValor === null
     ? { taxa_desconto_valor: null, taxa_percentual: null, taxa_manual: false }
     : { taxa_desconto_valor: descontoValor, taxa_manual: true };
-  const { error } = await supabase.from('lancamentos')
-    .update(valores)
-    .eq('id', lancamentoId);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Ajustar o desconto da venda'));
+  try {
+    let consulta = supabase.from('lancamentos').update(valores).eq('id', lancamentoId);
+    if (versaoEsperada != null) consulta = consulta.eq('versao', versaoEsperada);
+    confirmarMutacao(await consulta.select('id'));
+  } catch (e) {
+    if (versaoEsperada != null && e instanceof Error
+        && e.message.startsWith('Nenhum registro foi alterado')) {
+      throw new Error('Conflito de edição: esta venda foi alterada em outro aparelho. Atualize a tela, confira os valores atuais e tente de novo.');
+    }
+    if (e instanceof Error) throw e;
+    throw new Error(traduzirErroFinanceiro(e, 'Ajustar o desconto da venda'));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -623,12 +707,10 @@ export async function atualizarTaxaLancamento(
 
 export async function carregarBoletosProjecao(): Promise<Resultado<BoletoProjecao[]>> {
   try {
-    const { data, error } = await supabase.from('boletos')
-      .select('id,nome,material,valor,vencimento,pago_em')
+    const data = await carregarTodasPaginas((de, ate) => supabase.from('boletos')
+      .select('id,nome,material,valor,vencimento,pago_em', { count: 'exact' })
       .is('pago_em', null)
-      .order('vencimento', { ascending: true })
-      .limit(2000);
-    if (error) throw error;
+      .order('vencimento', { ascending: true }).order('id').range(de, ate));
     return ok(((data ?? []) as Record<string, unknown>[]).map((l) => ({
       id: texto(l.id),
       nome: texto(l.material) || texto(l.nome) || 'Boleto',
@@ -650,14 +732,15 @@ export async function carregarBoletosProjecao(): Promise<Resultado<BoletoProjeca
 /** Esperado do dia por forma: entradas − saídas lançadas naquela data. */
 export async function carregarEsperadoDia(data: string): Promise<Resultado<ValoresPorForma>> {
   try {
-    const { data: linhas, error } = await supabase.from('lancamentos')
-      .select('tipo,forma,valor').eq('data', data).limit(5000);
+    const { data: linhas, error } = await supabase.rpc('resumo_lancamentos', {
+      p_inicio: data, p_fim: data, p_grupo: 'total',
+    });
     if (error) throw error;
     const esperadoC = { debito: 0, credito: 0, pix: 0, dinheiro: 0 };
     for (const l of (linhas ?? []) as Record<string, unknown>[]) {
       const forma = texto(l.forma) as Forma;
       if (!(forma in esperadoC)) continue;
-      esperadoC[forma] += (texto(l.tipo) === 'entrada' ? 1 : -1) * centavos(numero(l.valor));
+      esperadoC[forma] += (texto(l.tipo) === 'entrada' ? 1 : -1) * centavos(numero(l.total));
     }
     return ok({
       debito: deCentavos(esperadoC.debito),
@@ -739,9 +822,8 @@ export async function salvarFechamentoConferencia(args: {
 
 export async function carregarContasFixas(): Promise<Resultado<ContaFixa[]>> {
   try {
-    const { data, error } = await supabase.from('contas_fixas_recorrentes')
-      .select('*').order('dia_vencimento').order('nome').limit(500);
-    if (error) throw error;
+    const data = await carregarTodasPaginas((de, ate) => supabase.from('contas_fixas_recorrentes')
+      .select('*', { count: 'exact' }).order('dia_vencimento').order('nome').order('id').range(de, ate));
     return ok(((data ?? []) as Record<string, unknown>[]).map((l) => ({
       id: texto(l.id),
       nome: texto(l.nome),
@@ -750,6 +832,7 @@ export async function carregarContasFixas(): Promise<Resultado<ContaFixa[]>> {
       valor: numero(l.valor),
       diaVencimento: Math.max(1, Math.min(28, Math.round(numero(l.dia_vencimento, 1)))),
       ativa: l.ativa !== false,
+      versao: l.versao == null ? null : numero(l.versao),
     })));
   } catch (e) {
     return falha(e, 'Contas fixas recorrentes', []);
@@ -759,26 +842,54 @@ export async function carregarContasFixas(): Promise<Resultado<ContaFixa[]>> {
 export async function criarContaFixa(args: {
   nome: string; fornecedor: string; categoria: string; valor: number; diaVencimento: number;
 }): Promise<void> {
-  const { error } = await supabase.from('contas_fixas_recorrentes').insert({
-    nome: args.nome.trim(),
-    fornecedor: args.fornecedor.trim(),
-    categoria: args.categoria.trim(),
-    valor: deCentavos(centavos(args.valor)),
-    dia_vencimento: args.diaVencimento,
-    ativa: true,
+  const { error } = await supabase.rpc('criar_conta_fixa_idempotente', {
+    p_client_id: obterChaveIdempotente('conta-fixa'),
+    p_nome: args.nome.trim(),
+    p_fornecedor: args.fornecedor.trim(),
+    p_categoria: args.categoria.trim(),
+    p_valor: deCentavos(centavos(args.valor)),
+    p_dia_vencimento: args.diaVencimento,
   });
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Cadastrar a conta fixa'));
+  if (error) {
+    if (!ehAusente(error)) throw new Error(traduzirErroFinanceiro(error, 'Cadastrar a conta fixa'));
+    const direto = await supabase.from('contas_fixas_recorrentes').insert({
+      nome: args.nome.trim(),
+      fornecedor: args.fornecedor.trim(),
+      categoria: args.categoria.trim(),
+      valor: deCentavos(centavos(args.valor)),
+      dia_vencimento: args.diaVencimento,
+      ativa: true,
+    });
+    if (direto.error) throw new Error(traduzirErroFinanceiro(direto.error, 'Cadastrar a conta fixa'));
+  }
+  limparChavesIdempotentes('conta-fixa');
 }
 
-export async function alternarContaFixa(id: string, ativa: boolean): Promise<void> {
-  const { error } = await supabase.from('contas_fixas_recorrentes')
-    .update({ ativa }).eq('id', id);
-  if (error) throw new Error(traduzirErroFinanceiro(error, ativa ? 'Reativar a conta fixa' : 'Pausar a conta fixa'));
+export async function alternarContaFixa(
+  id: string, ativa: boolean, versaoEsperada?: number | null,
+): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('alternar_conta_fixa_conflito', {
+      p_id: id, p_versao_esperada: versaoEsperada ?? null, p_ativa: ativa,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw error;
+    confirmarMutacao(await supabase.from('contas_fixas_recorrentes').update({ ativa }).eq('id', id).select('id'));
+  } catch (e) { if (e instanceof Error) throw e; throw new Error(traduzirErroFinanceiro(e, ativa ? 'Reativar a conta fixa' : 'Pausar a conta fixa')); }
 }
 
-export async function excluirContaFixa(id: string): Promise<void> {
-  const { error } = await supabase.from('contas_fixas_recorrentes').delete().eq('id', id);
-  if (error) throw new Error(traduzirErroFinanceiro(error, 'Excluir a conta fixa'));
+export async function excluirContaFixa(
+  id: string, versaoEsperada?: number | null,
+): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('excluir_registro_financeiro_conflito', {
+      p_tabela: 'contas_fixas_recorrentes', p_id: id,
+      p_versao_esperada: versaoEsperada ?? null,
+    });
+    if (!error) return;
+    if (!ehAusente(error)) throw error;
+    confirmarMutacao(await supabase.from('contas_fixas_recorrentes').delete().eq('id', id).select('id'));
+  } catch (e) { if (e instanceof Error) throw e; throw new Error(traduzirErroFinanceiro(e, 'Excluir a conta fixa')); }
 }
 
 /** Gera os boletos das contas fixas ativas; devolve quantos foram criados (se a RPC informar). */
@@ -848,7 +959,7 @@ export interface DadosFinanceiro {
   ultimoBackup: Resultado<BackupRegistro | null>;
 }
 
-export async function carregarFinanceiro(hoje: string, incluirBackup: boolean): Promise<DadosFinanceiro> {
+export async function carregarFinanceiro(hoje: string, adminMaximo: boolean): Promise<DadosFinanceiro> {
   const config = await carregarConfigTaxas();
   const [gaveta, saldosContas, contasReceber, cartao, boletos, contasFixas, ultimoBackup] =
     await Promise.all([
@@ -856,9 +967,11 @@ export async function carregarFinanceiro(hoje: string, incluirBackup: boolean): 
       carregarSaldosContas(),
       carregarContasReceber(),
       carregarCartao(hoje, config.dados),
-      carregarBoletosProjecao(),
+      adminMaximo ? carregarBoletosProjecao() : Promise.resolve({
+        dados: [] as BoletoProjecao[], erro: 'Somente o administrador máximo pode consultar os boletos. Projeção parcial, sem esses pagamentos.', ausente: false,
+      }),
       carregarContasFixas(),
-      incluirBackup
+      adminMaximo
         ? carregarUltimoBackup()
         : Promise.resolve(ok<BackupRegistro | null>(null)),
     ]);

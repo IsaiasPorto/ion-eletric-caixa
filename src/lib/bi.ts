@@ -45,6 +45,7 @@ export interface GrupoBI {
   saldo: number;
   qtd: number;
   participacaoEntradas: number;
+  participacaoSaidas: number;
 }
 
 export interface ResumoBI {
@@ -114,6 +115,7 @@ function grupoVazio(chave: string, rotulo: string): GrupoBI & { entradasC: numbe
     saldo: 0,
     qtd: 0,
     participacaoEntradas: 0,
+    participacaoSaidas: 0,
     entradasC: 0,
     saidasC: 0,
   };
@@ -122,6 +124,7 @@ function grupoVazio(chave: string, rotulo: string): GrupoBI & { entradasC: numbe
 function finalizarGrupos(
   grupos: (GrupoBI & { entradasC: number; saidasC: number })[],
   entradasTotalC: number,
+  saidasTotalC: number,
 ): GrupoBI[] {
   return grupos.map((g) => ({
     chave: g.chave,
@@ -131,6 +134,7 @@ function finalizarGrupos(
     saldo: reais(g.entradasC - g.saidasC),
     qtd: g.qtd,
     participacaoEntradas: entradasTotalC > 0 ? (g.entradasC / entradasTotalC) * 100 : 0,
+    participacaoSaidas: saidasTotalC > 0 ? (g.saidasC / saidasTotalC) * 100 : 0,
   }));
 }
 
@@ -321,6 +325,8 @@ export function calcularBI(
 
   const ordenar = (grupos: GrupoBI[]) =>
     grupos.sort((a, b) => b.entradas - a.entradas || b.saidas - a.saidas || a.rotulo.localeCompare(b.rotulo, 'pt-BR'));
+  const ordenarCategorias = (grupos: GrupoBI[]) =>
+    grupos.sort((a, b) => (b.entradas + b.saidas) - (a.entradas + a.saidas) || b.entradas - a.entradas || a.rotulo.localeCompare(b.rotulo, 'pt-BR'));
 
   // Grupo separado nas leituras de participação. Não entra em dia da semana
   // nem em melhor dia/ticket, porque não tem dia nem lançamento individual.
@@ -332,6 +338,7 @@ export function calcularBI(
     saldo: reais(anterioresC),
     qtd: 0,
     participacaoEntradas: entradasConsideradasC > 0 ? (anterioresC / entradasConsideradasC) * 100 : 0,
+    participacaoSaidas: 0,
   }] : [];
 
   return {
@@ -355,10 +362,10 @@ export function calcularBI(
     metaAtingida: progresso.atingida,
     evolucao,
     granularidade,
-    porForma: ordenar([...finalizarGrupos(Array.from(formas.values()), entradasConsideradasC), ...grupoAnteriores()]),
-    porCategoria: ordenar([...finalizarGrupos(Array.from(categorias.values()), entradasConsideradasC), ...grupoAnteriores()]),
-    porDiaSemana: finalizarGrupos(semana, entradasC),
-    porAutor: ordenar([...finalizarGrupos(Array.from(autores.values()), entradasConsideradasC), ...grupoAnteriores()]),
+    porForma: ordenar([...finalizarGrupos(Array.from(formas.values()), entradasConsideradasC, saidasC), ...grupoAnteriores()]),
+    porCategoria: ordenarCategorias([...finalizarGrupos(Array.from(categorias.values()), entradasConsideradasC, saidasC), ...grupoAnteriores()]),
+    porDiaSemana: finalizarGrupos(semana, entradasC, saidasC),
+    porAutor: ordenar([...finalizarGrupos(Array.from(autores.values()), entradasConsideradasC, saidasC), ...grupoAnteriores()]),
   };
 }
 

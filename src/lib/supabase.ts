@@ -1,9 +1,13 @@
 import { createClient } from '@supabase/supabase-js';
 
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+const url = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
+const publishableKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim();
 
-export const supabaseConfigurado = Boolean(url && publishableKey);
+function urlValida(valor: string | undefined): boolean {
+  try { return Boolean(valor && ['https:', 'http:'].includes(new URL(valor).protocol)); }
+  catch { return false; }
+}
+export const supabaseConfigurado = Boolean(urlValida(url) && publishableKey);
 
 // Segredo do aparelho aprovado (fluxo sem PIN). Ele fica só neste navegador;
 // no banco fica apenas o hash. As policies RLS conferem o hash a cada pedido.
@@ -29,15 +33,15 @@ const RPCS_SOMENTE_LEITURA = [
   '/rest/v1/rpc/existe_admin',
   '/rest/v1/rpc/eh_admin_maximo',
   '/rest/v1/rpc/eh_usuario_admin_maximo',
-  '/rest/v1/rpc/status_acesso_dispositivo',
   '/rest/v1/rpc/listar_pessoas_dispositivo',
-  '/rest/v1/rpc/listar_acessos_dispositivo',
   '/rest/v1/rpc/listar_auditoria',
+  '/rest/v1/rpc/agora_servidor',
 ];
 
 function podeRepetir(endereco: string, metodo: string): boolean {
   if (metodo === 'GET' || metodo === 'HEAD') return true;
-  return metodo === 'POST' && RPCS_SOMENTE_LEITURA.some((trecho) => endereco.includes(trecho));
+  if (metodo !== 'POST') return false;
+  try { return RPCS_SOMENTE_LEITURA.includes(new URL(endereco).pathname); } catch { return false; }
 }
 
 const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,7 +66,7 @@ async function fetchResiliente(entrada: RequestInfo | URL, init?: RequestInit): 
   for (let tentativa = 1; tentativa <= tentativas; tentativa += 1) {
     const controle = new AbortController();
     const relogio = setTimeout(() => controle.abort(), 15_000);
-    const sinalOriginal = init?.signal;
+    const sinalOriginal = init?.signal ?? (entrada instanceof Request ? entrada.signal : null);
     const aoAbortarOriginal = () => controle.abort();
     if (sinalOriginal) {
       if (sinalOriginal.aborted) controle.abort();
@@ -72,7 +76,14 @@ async function fetchResiliente(entrada: RequestInfo | URL, init?: RequestInit): 
       const resposta = await fetch(entrada, { ...init, signal: controle.signal });
       const statusRepetivel = [429, 502, 503, 504].includes(resposta.status);
       if (!statusRepetivel || tentativa === tentativas) return resposta;
+      // B1: 429 com Retry-After longo não é repetido na hora (respeita
+      // o limite do servidor em vez de pressionar de novo).
+      if (resposta.status === 429) {
+        const retryAfter = Number(resposta.headers.get('retry-after'));
+        if (Number.isFinite(retryAfter) && retryAfter > 5) return resposta;
+      }
       ultimoErro = new Error(`HTTP ${resposta.status}`);
+      await resposta.body?.cancel().catch(() => undefined);
     } catch (e) {
       ultimoErro = e;
       if (sinalOriginal?.aborted || tentativa === tentativas) throw e;
@@ -80,14 +91,16 @@ async function fetchResiliente(entrada: RequestInfo | URL, init?: RequestInit): 
       clearTimeout(relogio);
       sinalOriginal?.removeEventListener('abort', aoAbortarOriginal);
     }
+    if (sinalOriginal?.aborted) throw sinalOriginal.reason ?? new DOMException('Cancelado', 'AbortError');
     await esperar(tentativa === 1 ? 700 : 1_800);
+    if (sinalOriginal?.aborted) throw sinalOriginal.reason ?? new DOMException('Cancelado', 'AbortError');
   }
   throw ultimoErro instanceof Error ? ultimoErro : new Error('Failed to fetch');
 }
 
 // A chave publishable é pública por desenho do Supabase. Quem protege os dados
 // financeiros são as policies RLS: visitante e usuário não liberado não leem o caixa.
-export const supabase = createClient(url ?? 'https://invalid.supabase.co', publishableKey ?? 'invalid', {
+export const supabase = createClient(supabaseConfigurado ? url! : 'https://invalid.supabase.co', supabaseConfigurado ? publishableKey! : 'invalid', {
   auth: {
     persistSession: true,
     autoRefreshToken: true,
@@ -98,3 +111,31 @@ export const supabase = createClient(url ?? 'https://invalid.supabase.co', publi
     fetch: fetchResiliente,
   },
 });
+
+/**
+ * Revoga um aparelho pelo segredo dele, mesmo que ele não seja o aparelho
+ * ativo deste carregamento (o cabeçalho do cliente Supabase é fixado na
+ * abertura da página). Usado ao sair/trocar de usuário e para concluir
+ * revogações que ficaram pendentes por falha de rede. Retorna true só
+ * quando o servidor confirma que revogou agora; false quando aquele
+ * segredo já não correspondia a aparelho ativo. Lança em falha de rede/HTTP
+ * para a tela não fingir que revogou.
+ */
+export async function revogarDispositivoComSegredo(segredo: string): Promise<boolean> {
+  if (!supabaseConfigurado) throw new Error('Banco de dados não configurado.');
+  const resposta = await fetchResiliente(`${url}/rest/v1/rpc/revogar_proprio_dispositivo`, {
+    method: 'POST',
+    headers: {
+      apikey: publishableKey!,
+      Authorization: `Bearer ${publishableKey}`,
+      'Content-Type': 'application/json',
+      'x-ion-device-secret': segredo,
+    },
+    body: '{}',
+  });
+  if (!resposta.ok) {
+    throw new Error(`Não foi possível revogar o aparelho (HTTP ${resposta.status}).`);
+  }
+  const dados = await resposta.json().catch(() => null) as unknown;
+  return dados === true;
+}

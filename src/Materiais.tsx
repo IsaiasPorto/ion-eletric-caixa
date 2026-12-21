@@ -49,7 +49,7 @@ function mensagemErro(e: unknown): string {
   return traduzirErro(e);
 }
 
-export function Materiais({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
+export function Materiais({ avisar, ativo = true }: { ativo?: boolean; avisar: (t: string, erro?: boolean) => void }) {
   const [secao, setSecao] = useState<SecaoMateriais>('fios_cabos');
   const [materiais, setMateriais] = useState<Material[]>([]);
   const [faltas, setFaltas] = useState<Falta[]>([]);
@@ -71,6 +71,7 @@ export function Materiais({ avisar }: { avisar: (t: string, erro?: boolean) => v
   const grupoInicial = useRef(false);
   const [salvando, setSalvando] = useState(false);
   const jaCarregou = useRef(false);
+  const seqCarga = useRef(0);
   const formularioRef = useRef<HTMLFormElement>(null);
   const nomeRef = useRef<HTMLInputElement>(null);
 
@@ -87,21 +88,23 @@ export function Materiais({ avisar }: { avisar: (t: string, erro?: boolean) => v
   }
 
   const carregar = useCallback(async (silencioso = false) => {
+    const seq = ++seqCarga.current;
     if (!silencioso && !jaCarregou.current) setCarregando(true);
     try {
       const [mats, falts] = await Promise.all([listarMateriais(), listarFaltas()]);
+      if (seq !== seqCarga.current) return;
       setMateriais(mats);
       setFaltas(falts);
       setErro(null);
       jaCarregou.current = true;
     } catch (e) {
-      if (!jaCarregou.current) setErro(mensagemErro(e));
+      if (seq === seqCarga.current) setErro(mensagemErro(e));
     } finally {
-      setCarregando(false);
+      if (seq === seqCarga.current) setCarregando(false);
     }
   }, []);
 
-  useEffect(() => { void carregar(); }, [carregar]);
+  useEffect(() => { void carregar(); return () => { ++seqCarga.current; }; }, [carregar]);
 
   // Ao abrir Fios e cabos, o primeiro tipo com material já vem aberto
   // (o resto fechado, só o nome); depois quem manda é o clique.
@@ -115,6 +118,7 @@ export function Materiais({ avisar }: { avisar: (t: string, erro?: boolean) => v
 
   // Outro aparelho cadastrou/marcou comprado: atualiza sem recarregar.
   useEffect(() => {
+    if (!ativo) return;
     let timer: number | undefined;
     const tocar = () => {
       window.clearTimeout(timer);
@@ -124,8 +128,11 @@ export function Materiais({ avisar }: { avisar: (t: string, erro?: boolean) => v
       .on('postgres_changes', { event: '*', schema: 'public', table: 'materiais_loja' }, tocar)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'lista_faltas' }, tocar)
       .subscribe();
-    return () => { window.clearTimeout(timer); void supabase.removeChannel(canal); };
-  }, [carregar]);
+    const aoVoltar = () => { if (document.visibilityState === 'visible') tocar(); };
+    document.addEventListener('visibilitychange', aoVoltar);
+    const intervalo = window.setInterval(aoVoltar, 45000);
+    return () => { window.clearTimeout(timer); window.clearInterval(intervalo); document.removeEventListener('visibilitychange', aoVoltar); void supabase.removeChannel(canal); };
+  }, [carregar, ativo]);
 
   function trocarSecao(nova: SecaoMateriais) {
     setSecao(nova);
@@ -259,6 +266,7 @@ export function Materiais({ avisar }: { avisar: (t: string, erro?: boolean) => v
         : `"${falta.nome}" voltou para a lista de faltas.`);
       await carregar(true);
     } catch (e) {
+      setFaltas((atual) => atual.map((f) => f.id === falta.id ? { ...f, comprado_em: falta.comprado_em } : f));
       avisar(mensagemErro(e), true);
       await carregar(true);
     }

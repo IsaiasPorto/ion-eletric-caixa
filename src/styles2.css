@@ -1425,13 +1425,58 @@ button.boletos-kpi { padding: 10px 14px 10px 18px; border-radius: 16px; display:
   .bi-filtros .bi-presets { grid-column: 1 / -1; }
 }
 
-/* Bandeira no novo lançamento: no celular a grade volta a 2 colunas
-   simétricas (a regra desktop com :has(.campo-bandeira) tem
-   especificidade maior que as regras mobile antigas). */
+/* Novo lançamento no celular/tablet: grade de 2 colunas sem buracos.
+   Tipo e descrição ocupam a largura toda; os demais campos dividem as
+   fileiras em pares e o OK fecha a grade. */
 @media (max-width: 980px) {
+  .linha-lancamento,
   .linha-lancamento:has(.campo-bandeira),
+  .linha-lancamento:has(.campo-parcelas),
   .linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .linha-lancamento .segmentado.tipo,
+  .linha-lancamento:has(.campo-bandeira) .segmentado.tipo,
+  .linha-lancamento:has(.campo-parcelas):not(:has(.campo-bandeira)) .segmentado.tipo,
+  .linha-lancamento .campo-descricao,
+  .linha-lancamento:has(.campo-taxa-manual) .campo-descricao {
+    grid-column: 1 / -1;
+  }
+  .linha-lancamento .campo-valor,
+  .linha-lancamento .campo-forma,
+  .linha-lancamento:has(.campo-bandeira) .campo-valor,
+  .linha-lancamento:has(.campo-bandeira) .campo-forma,
+  .linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) .campo-valor,
+  .linha-lancamento:has(.campo-bandeira):has(.campo-parcelas) .campo-forma,
+  .linha-lancamento:has(.campo-parcelas):not(:has(.campo-bandeira)) .campo-valor,
+  .linha-lancamento:has(.campo-parcelas):not(:has(.campo-bandeira)) .campo-forma,
+  .linha-lancamento .campo-bandeira,
+  .linha-lancamento .campo-parcelas,
+  .linha-lancamento:has(.campo-parcelas):not(:has(.campo-bandeira)) .campo-parcelas,
+  .linha-lancamento .campo-categoria,
+  .linha-lancamento:has(.campo-taxa-manual) .campo-categoria,
+  .linha-lancamento .campo-taxa-manual {
+    grid-column: span 1;
+  }
+  /* Débito não tem parcelas: bandeira ocupa a fileira para não sobrar buraco. */
+  .linha-lancamento:has(.campo-bandeira):not(:has(.campo-parcelas)) .campo-bandeira {
+    grid-column: 1 / -1;
+  }
+  /* Saída no crédito não tem bandeira/taxa: parcelas ocupa a fileira. */
+  .linha-lancamento:has(.campo-parcelas):not(:has(.campo-bandeira)) .campo-parcelas {
+    grid-column: 1 / -1;
+  }
+  .linha-lancamento .botao.ok {
+    grid-column: span 1;
+    height: 52px;
+    min-height: 52px;
+    margin-top: 22px;
+  }
+  /* Com taxa, categoria e taxa formam um par e o OK fecha em largura total. */
+  .linha-lancamento:has(.campo-taxa-manual) .botao.ok {
+    grid-column: 1 / -1;
+    margin-top: 0;
   }
 }
 
@@ -1450,3 +1495,76 @@ button.boletos-kpi { padding: 10px 14px 10px 18px; border-radius: 16px; display:
 /* Reserva o espaço da barra de rolagem: travar o fundo do modal não
    faz a página pular de lado quando a barra some. */
 html { scrollbar-gutter: stable; }
+
+/* ===== Conferência mobile 2026-12-21: contraste e respiros =====
+   Causa da navegação "invisível" em largura estreita: o navegador em
+   modo escuro forçado escurecia os fundos translúcidos do cabeçalho e
+   da cápsula de navegação (rgba quase branco) até virarem faixa preta,
+   mas mantinha o texto escuro dos botões sobre ela. Correção em duas
+   frentes: o site declara tema claro único (meta + color-scheme) e os
+   fundos do topo/navegação/segmentados viram sólidos com texto de
+   contraste explícito, sem depender de translucidez. De quebra, o
+   cabeçalho fixo opaco acaba com o conteúdo fantasma atrás do logo e
+   dos botões ao rolar. */
+:root { color-scheme: light only; }
+.topo {
+  background: #fbf7ee;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 6px 18px rgba(74, 57, 32, .06);
+}
+.nav-principal { background: #fffdf8; }
+.nav-principal button { color: #3c4c48; }
+.nav-principal button.ativo { color: #fffaf0; }
+.segmentado { background: #fffdf8; }
+.segmentado button { color: #3c4c48; }
+.segmentado button.ativo { color: #fffaf0; }
+/* Título da data: verde-petróleo fechado e explícito sobre o fundo claro. */
+.cabecalho-periodo h1 { color: #123037; }
+
+/* Categorias: trilhas separadas por tipo (ver BarrasGrupos). */
+.bi-barras-trilhas { display: grid; gap: 4px; }
+.bi-barras-trilhas .bi-barra-fundo { height: 8px; }
+
+/* Horários de pico: fade + dica quando há faixas fora da vista e selo
+   PICO com respiro (fileira do horário mais alta, sem aperto). */
+.bi-horarios-rolagem.tem-mais-direita {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent);
+}
+.bi-horarios-dica {
+  margin: 6px 2px 0;
+  text-align: right;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 650;
+}
+.bi-horarios-coluna { grid-template-rows: 20px var(--bi-horarios-altura) 38px; }
+.bi-horarios-hora { gap: 3px; }
+.bi-horarios-hora small { padding: 2px 6px; }
+
+@media (max-width: 760px) {
+  /* Menos respiro entre cabeçalho, seletor de dias e o card de
+     lançamento, sem espremer os campos. */
+  .conteudo { padding-top: 14px; }
+  .cabecalho-periodo { margin-bottom: 12px; }
+  .semana-atual, .semana-atual.carrossel { margin-bottom: 8px; }
+  /* Rótulo curto da taxa cabe inteiro ao lado de Categoria. */
+  .linha-lancamento .campo-taxa-manual > span { letter-spacing: .07em; }
+}
+
+/* Mesmo padrão causal nas outras telas: superfícies claras que carregam
+   texto escuro ficam sólidas (cartões, formas de pagamento, dias da
+   semana, resumo de horários e campos), para nenhum navegador em modo
+   escuro forçado transformar o fundo em preto mantendo o texto escuro.
+   Fundos translúcidos restantes são decorativos ou sobre cartão escuro
+   com texto claro (segmentado Entrada/Saída, valores rápidos, meta). */
+.cartao, .auth-cartao { background: #fffdf8; }
+.forma-cartao { background: #fffdf8; }
+.semana-atual button { background: #fffdf8; }
+.semana-atual button.ativo { background: var(--petroleo); }
+.bi-horarios-resumo article { background: #fffdf8; }
+input, select { background: #fffdf8; }
+/* Rótulos secundários quebram em vez de cortar com reticências. */
+.forma-cartao small { white-space: normal; overflow: visible; text-overflow: clip; }
+.bi-caixa-fisico-denom { white-space: normal; overflow: visible; text-overflow: clip; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   FORMAS,
   diaDaSemanaCurto,
@@ -27,6 +27,11 @@ import {
   type OpcaoPeriodoExportacao,
 } from './lib/exportacaoPeriodo';
 import { ValorAnimado, ValorBRL, ValorPercentual } from './lib/valorAnimado';
+import {
+  calcularHorariosPico,
+  periodoHorariosPico,
+  type EscopoHorariosPico,
+} from './lib/horariosPico';
 import { Carrossel } from './lib/Carrossel';
 import { useTravarRolagemFundo } from './lib/rolagem';
 import { ListaLancamentos, TotaisNo } from './App';
@@ -136,6 +141,15 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
   const gatilhoExportacaoRef = useRef<HTMLElement | null>(null);
   const [erroCarga, setErroCarga] = useState(false);
   const cargaRef = useRef(0);
+  const [escopoHorarios, setEscopoHorarios] = useState<EscopoHorariosPico>('semana');
+  const [horarios, setHorarios] = useState<{
+    periodo: ReturnType<typeof periodoHorariosPico>;
+    linhas: Lancamento[];
+    chave: string;
+  } | null>(null);
+  const [carregandoHorarios, setCarregandoHorarios] = useState(true);
+  const [erroHorarios, setErroHorarios] = useState(false);
+  const cargaHorariosRef = useRef(0);
 
   const periodo: PeriodoBI = useMemo(() => {
     if (preset === 'personalizado') {
@@ -208,6 +222,37 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
   }, [autor, buscarDados, categoria, forma, periodo, avisar]);
 
   useEffect(() => { void carregar(); }, [carregar]);
+
+  // Horários de pico têm período próprio (semana atual da loja ou mês
+  // atual), para a leitura não depender do período escolhido acima.
+  // Forma, categoria, autor e busca do filtro superior continuam valendo;
+  // tipo não, porque o gráfico conta somente entradas/vendas.
+  useEffect(() => {
+    const carga = ++cargaHorariosRef.current;
+    const periodoHorarios = periodoHorariosPico(escopoHorarios, hoje);
+    const chave = `${escopoHorarios}|${periodoHorarios.inicio}|${periodoHorarios.fim}|${forma}|${categoria}|${autor}|${texto.trim().toLowerCase()}`;
+    setCarregandoHorarios(true);
+    const temporizador = window.setTimeout(() => {
+      void exportarLancamentos({
+        inicio: periodoHorarios.inicio,
+        fim: periodoHorarios.fim,
+        tipo: 'entrada',
+        ...(forma ? { forma } : {}),
+        ...(categoria ? { categoria } : {}),
+        ...(autor ? { autor } : {}),
+        ...(texto.trim() ? { texto: texto.trim() } : {}),
+      }).then((linhasHorarios) => {
+        if (carga !== cargaHorariosRef.current) return;
+        setErroHorarios(false);
+        setHorarios({ periodo: periodoHorarios, linhas: linhasHorarios, chave });
+      }).catch(() => {
+        if (carga === cargaHorariosRef.current) setErroHorarios(true);
+      }).finally(() => {
+        if (carga === cargaHorariosRef.current) setCarregandoHorarios(false);
+      });
+    }, texto.trim() ? 300 : 0);
+    return () => window.clearTimeout(temporizador);
+  }, [autor, categoria, escopoHorarios, forma, hoje, texto]);
 
   const periodoExibido = exibido?.periodo ?? periodo;
   const linhas = useMemo(() => {
@@ -546,6 +591,15 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
             />
           </div>
 
+          <CartaoHorariosPico
+            escopo={escopoHorarios}
+            aoMudarEscopo={setEscopoHorarios}
+            dados={horarios}
+            carregando={carregandoHorarios}
+            erro={erroHorarios}
+            hoje={hoje}
+          />
+
           <div className="bi-grade-principal">
             <GraficoEvolucao resumo={resumo} periodoTitulo={periodoExibido.titulo} />
             <GraficoFormas grupos={resumo.porForma} periodoTitulo={periodoExibido.titulo} />
@@ -558,7 +612,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
           <div className="bi-grade">
             <BarrasGrupos
               titulo="Categorias"
-              explicacao="Mostra quais tipos de movimento mais trouxeram entradas."
+              explicacao="Entradas sobre o total de entradas; saídas sobre o total de saídas."
               grupos={resumo.porCategoria}
               limite={7}
               periodoTitulo={periodoExibido.titulo}
@@ -875,6 +929,142 @@ function Kpi({ rotulo, valor, numerico, inteiro, detalhe, classe = '' }: { rotul
   );
 }
 
+function CartaoHorariosPico({ escopo, aoMudarEscopo, dados, carregando, erro, hoje }: {
+  escopo: EscopoHorariosPico;
+  aoMudarEscopo: (escopo: EscopoHorariosPico) => void;
+  dados: { periodo: ReturnType<typeof periodoHorariosPico>; linhas: Lancamento[]; chave: string } | null;
+  carregando: boolean;
+  erro: boolean;
+  hoje: string;
+}) {
+  const periodoAtual = periodoHorariosPico(escopo, hoje);
+  const periodo = dados?.periodo ?? periodoAtual;
+  const resumo = useMemo(
+    () => calcularHorariosPico(dados?.linhas ?? [], periodo),
+    [dados, periodo],
+  );
+  const [horaSelecionada, setHoraSelecionada] = useState<number | null>(null);
+  // Dica discreta de rolagem: só aparece quando há faixas escondidas à
+  // direita da área rolável (celular) e some ao chegar no fim.
+  const rolagemHorariosRef = useRef<HTMLDivElement>(null);
+  const [temMaisHorarios, setTemMaisHorarios] = useState(false);
+  useEffect(() => {
+    const caixa = rolagemHorariosRef.current;
+    if (!caixa) return;
+    const atualizar = () => setTemMaisHorarios(caixa.scrollWidth - caixa.clientWidth - caixa.scrollLeft > 8);
+    atualizar();
+    caixa.addEventListener('scroll', atualizar, { passive: true });
+    const observador = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(atualizar) : null;
+    observador?.observe(caixa);
+    return () => { caixa.removeEventListener('scroll', atualizar); observador?.disconnect(); };
+  }, [resumo.faixas.length, resumo.totalVendas]);
+  const selecionada = resumo.faixas.find((f) => f.hora === horaSelecionada)
+    ?? resumo.pico
+    ?? resumo.faixas[0];
+  const max = Math.max(1, ...resumo.faixas.map((f) => f.qtd));
+  const marcasEixo = [...new Set([max, Math.ceil(max * 0.75), Math.ceil(max * 0.5), Math.ceil(max * 0.25), 0])];
+
+  return (
+    <section className="cartao bi-horarios" aria-labelledby="bi-horarios-titulo" aria-busy={carregando}>
+      <div className="secao-cabecalho bi-horarios-cabecalho">
+        <div>
+          <p className="sobretitulo">Movimento da loja</p>
+          <h2 id="bi-horarios-titulo">Horários de pico</h2>
+          <p>Quantidade de clientes/atendimentos por faixa de uma hora. Cada venda conta como 1 atendimento, pelo horário real da venda quando ele é conhecido.</p>
+          <p className="secao-periodo-atual">Mostrando: <strong>{periodo.titulo}</strong></p>
+        </div>
+        <div className="segmentado bi-horarios-alternancia" role="group" aria-label="Período dos horários de pico">
+          <button type="button" aria-pressed={escopo === 'semana'} className={escopo === 'semana' ? 'ativo' : ''} onClick={() => aoMudarEscopo('semana')}>Semana</button>
+          <button type="button" aria-pressed={escopo === 'mes'} className={escopo === 'mes' ? 'ativo' : ''} onClick={() => aoMudarEscopo('mes')}>Mês</button>
+        </div>
+      </div>
+
+      {erro && !dados ? (
+        <div className="vazio"><strong>Não foi possível carregar os horários</strong><p>Confira a conexão e toque em Atualizar no filtro acima.</p></div>
+      ) : !dados && carregando ? (
+        <div className="vazio" role="status"><strong>Preparando os horários…</strong><p>Buscando os atendimentos do período.</p></div>
+      ) : resumo.totalVendas === 0 ? (
+        <div className="vazio">
+          <strong>Ainda não há atendimentos com horário neste período</strong>
+          <p>Conforme as vendas forem lançadas no caixa, cada uma conta como 1 cliente/atendimento e as faixas de pico aparecem aqui.</p>
+          {resumo.retroativosFora > 0 && <p>{resumo.retroativosFora} lançamento(s) retroativo(s) ficaram fora, porque o horário deles é o do registro tardio.</p>}
+        </div>
+      ) : (
+        <>
+          <div className="bi-horarios-resumo bi-horarios-resumo-geral" aria-label="Resumo dos horários de pico">
+            <article>
+              <span>Faixa de pico</span>
+              <strong>{resumo.pico?.rotulo}</strong>
+              <small>{resumo.pico?.qtd} cliente(s)/atendimento(s) · {resumo.pico?.participacao.toFixed(1)}% do período</small>
+            </article>
+            <article>
+              <span>Clientes no período</span>
+              <strong>{resumo.totalVendas}</strong>
+              <small>base: {resumo.comHorario} de {resumo.totalEntradasPeriodo} entradas ({resumo.coberturaPercentual.toFixed(1)}%)</small>
+            </article>
+          </div>
+
+          <div className={`bi-horarios-rolagem${temMaisHorarios ? ' tem-mais-direita' : ''}`} ref={rolagemHorariosRef}>
+            <div
+              className="bi-horarios-grafico"
+              role="group"
+              aria-label="Clientes e atendimentos por faixa de horário"
+              style={{ '--bi-horarios-colunas': resumo.faixas.length } as CSSProperties}
+            >
+              <div className="bi-horarios-eixo" aria-hidden="true">
+                {marcasEixo.map((marca) => (
+                  <span key={marca} style={{ bottom: `${(marca / max) * 100}%` }}>{marca}</span>
+                ))}
+              </div>
+              <div className="bi-horarios-colunas">
+                {resumo.faixas.map((faixa) => {
+                  const ehPico = resumo.pico?.hora === faixa.hora && faixa.qtd > 0;
+                  const ativa = selecionada.hora === faixa.hora;
+                  return (
+                    <button
+                      key={faixa.hora}
+                      type="button"
+                      className={`bi-horarios-coluna${ehPico ? ' pico' : ''}${ativa ? ' ativa' : ''}`}
+                      aria-pressed={ativa}
+                      aria-label={`${faixa.rotulo}: ${faixa.qtd} cliente(s)/atendimento(s), ${faixa.participacao.toFixed(1)}% do período${ehPico ? ', faixa de pico' : ''}`}
+                      title={`${faixa.rotulo}: ${faixa.qtd} cliente(s)/atendimento(s) · ${faixa.participacao.toFixed(1)}%`}
+                      onClick={() => setHoraSelecionada(faixa.hora)}
+                    >
+                      <span className="bi-horarios-valor" aria-hidden="true">{faixa.qtd || ''}</span>
+                      <span className="bi-horarios-area" aria-hidden="true">
+                        <span
+                          className="bi-horarios-barra"
+                          style={{ height: `${faixa.qtd ? Math.max(3, (faixa.qtd / max) * 100) : 0}%` }}
+                        />
+                      </span>
+                      <span className="bi-horarios-hora" aria-hidden="true">
+                        {faixa.hora}h
+                        {ehPico && <small>pico</small>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {temMaisHorarios && <p className="bi-horarios-dica" aria-hidden="true">Deslize para ver os demais horários →</p>}
+          <p className="bi-horarios-detalhe" aria-live="polite">
+            <strong>{selecionada.rotulo}:</strong> {selecionada.qtd} cliente(s)/atendimento(s) · {selecionada.participacao.toFixed(1)}% dos atendimentos do período · valor vendido na faixa: {formatarBRL(selecionada.valor)}.
+          </p>
+        </>
+      )}
+
+      <p className="nota bi-horarios-nota">
+        Período próprio deste card; forma, categoria, autor e busca do filtro acima continuam valendo. Base do gráfico: {resumo.comHorario} de {resumo.totalEntradasPeriodo} entradas ({resumo.coberturaPercentual.toFixed(1)}%) — {resumo.fontes.dav} com horário do sistema de vendas (DAV) e {resumo.fontes.registro} pelo registro no ato.
+        {resumo.semHorarioConfiavel > 0 && <> {resumo.semHorarioConfiavel} entrada(s) sem horário confiável ficaram fora para não inventar pico.</>}
+        {carregando && dados ? <> Atualizando…</> : null}
+        {erro && dados ? <> Não foi possível atualizar agora; mostrando a última leitura.</> : null}
+      </p>
+    </section>
+  );
+}
+
 function GraficoEvolucao({ resumo, periodoTitulo }: { resumo: ReturnType<typeof calcularBI>; periodoTitulo?: string }) {
   const max = Math.max(1, ...resumo.evolucao.flatMap((p) => [p.entradas + p.anteriores, p.saidas, Math.abs(p.saldo)]));
   const largura = 720;
@@ -970,20 +1160,47 @@ function GraficoFormas({ grupos, periodoTitulo }: { grupos: GrupoBI[]; periodoTi
   );
 }
 
+function percentualParticipacao(valor: number): string {
+  if (valor > 0 && valor < 0.1) return '<0,1%';
+  return `${valor.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+}
+
 function BarrasGrupos({ titulo, explicacao, grupos, limite, periodoTitulo }: { titulo: string; explicacao: string; grupos: GrupoBI[]; limite: number; periodoTitulo?: string }) {
   const itens = grupos.slice(0, limite);
-  const max = Math.max(1, ...itens.map((g) => g.entradas));
   return (
     <section className="cartao bi-barras" aria-label={titulo}>
-      <p className="sobretitulo">Entradas</p>
+      <p className="sobretitulo">Participação</p>
       <h2>{titulo}</h2>
       <p className="subtitulo">{explicacao}{grupos.length > limite ? ` Mostrando os ${limite} maiores de ${grupos.length}.` : ''}</p>
       {periodoTitulo && <p className="secao-periodo-atual">Mostrando: <strong>{periodoTitulo}</strong></p>}
       <div className="bi-barras-lista">
         {itens.length ? itens.map((g, i) => (
           <div className="bi-barra-linha" key={g.chave}>
-            <div><strong>{g.rotulo}</strong><span><ValorBRL valor={g.entradas} /> · <ValorPercentual valor={g.participacaoEntradas} casas={0} /></span></div>
-            <div className="bi-barra-fundo"><span className={g.chave === 'valores-anteriores' ? 'anteriores' : ''} style={{ width: `${Math.max(2, (g.entradas / max) * 100)}%`, ...(g.chave === 'valores-anteriores' ? {} : { background: CORES_GRAFICO[i % CORES_GRAFICO.length] }) }} /></div>
+            <div>
+              <strong>{g.rotulo}</strong>
+              <span className="bi-categoria-valores">
+                {g.entradas > 0 && <span>Entradas <ValorBRL valor={g.entradas} /> · {percentualParticipacao(g.participacaoEntradas)}</span>}
+                {g.saidas > 0 && <span>Saídas <ValorBRL valor={g.saidas} /> · {percentualParticipacao(g.participacaoSaidas)}</span>}
+                {g.entradas === 0 && g.saidas === 0 && <span>Sem movimento · 0,0%</span>}
+              </span>
+            </div>
+            {/* Trilhas separadas, cada uma na escala da sua participação:
+                entradas sobre o total de entradas, saídas sobre o total de
+                saídas. Na escala única antiga, a saída de uma categoria
+                pequena sumia perto das entradas da maior categoria. */}
+            <div className="bi-barras-trilhas" role="img" aria-label={`${g.rotulo}: entradas ${formatarBRL(g.entradas)} (${percentualParticipacao(g.participacaoEntradas)} das entradas); saídas ${formatarBRL(g.saidas)} (${percentualParticipacao(g.participacaoSaidas)} das saídas)`}>
+              {g.entradas > 0 && (
+                <div className="bi-barra-fundo">
+                  <span className={g.chave === 'valores-anteriores' ? 'anteriores' : ''} style={{ width: `${Math.min(100, Math.max(2, g.participacaoEntradas))}%`, ...(g.chave === 'valores-anteriores' ? {} : { background: CORES_GRAFICO[i % CORES_GRAFICO.length] }) }} />
+                </div>
+              )}
+              {g.saidas > 0 && (
+                <div className="bi-barra-fundo">
+                  <span className="saida" style={{ width: `${Math.min(100, Math.max(2, g.participacaoSaidas))}%` }} />
+                </div>
+              )}
+              {g.entradas === 0 && g.saidas === 0 && <div className="bi-barra-fundo" />}
+            </div>
             <small>{g.chave === 'valores-anteriores' ? 'Valor mensal manual fora do site; sem lançamento individual' : <>Saldo <ValorBRL valor={g.saldo} /> · {g.qtd} lançamento(s)</>}</small>
           </div>
         )) : <p className="nota">Sem dados neste recorte.</p>}

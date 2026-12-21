@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { carregarTodasPaginas } from './paginacao';
 import { estadoDispositivoAtivo, type StatusDispositivo } from './dispositivo';
 import { dataValida, type Forma, type LinhaCsv, type LinhaSoma, type Tipo } from './caixa';
 import { normalizarDetalhe, type DetalheDinheiro } from './caixaFisico';
@@ -21,9 +22,9 @@ export interface Eu {
   nomeAlteradoEm: string | null;
   /** Status do aparelho sem PIN (null p/ e-mail): revogado trava a tela. */
   statusDispositivo: StatusDispositivo | null;
-  /** Conta de e-mail da loja (administrador máximo), segundo o banco via
-   *  RPC eh_admin_maximo(). Aparelho sem PIN é sempre false. O e-mail real
-   *  não fica escrito no código (bundle e repositório são públicos). */
+  /** Conta da loja (administrador máximo por UUID imutável no banco),
+   *  segundo a RPC eh_admin_maximo(). Aparelho sem PIN é sempre false.
+   *  Nenhum e-mail/UUID real fica no código (bundle e repo são públicos). */
   adminMaximo: boolean;
 }
 
@@ -76,8 +77,15 @@ export interface Lancamento {
   categoria_id: string;
   criado_por: string;
   criado_em: string;
+  /** Horário real da venda, quando conhecido; null = ambíguo/sem fonte. */
+  horario_venda?: string | null;
+  horario_venda_origem?: 'dav' | 'registro' | null;
+  horario_venda_confianca?: 'alta' | 'media' | 'baixa' | null;
+  horario_venda_referencia?: string | null;
   alterado_por: string | null;
   alterado_em: string | null;
+  /** Versão otimista de edição (null antes da migration A5). */
+  versao?: number | null;
   retroativo?: boolean;
   comprovante?: Comprovante | null;
   /** Detalhamento por denominação (Caixa físico); null em lançamento antigo. */
@@ -158,9 +166,19 @@ function normalizarLancamento(l: Record<string, unknown>): Lancamento {
     taxa_desconto_valor: l.taxa_desconto_valor == null ? null : Number(l.taxa_desconto_valor),
     taxa_percentual: l.taxa_percentual == null ? null : Number(l.taxa_percentual),
     valor_liquido: l.valor_liquido == null ? null : Number(l.valor_liquido),
+    horario_venda: typeof l.horario_venda === 'string' ? l.horario_venda : null,
+    horario_venda_origem: l.horario_venda_origem === 'dav' || l.horario_venda_origem === 'registro'
+      ? l.horario_venda_origem : null,
+    horario_venda_confianca: l.horario_venda_confianca === 'alta'
+      || l.horario_venda_confianca === 'media'
+      || l.horario_venda_confianca === 'baixa'
+      ? l.horario_venda_confianca : null,
+    horario_venda_referencia: typeof l.horario_venda_referencia === 'string'
+      ? l.horario_venda_referencia : null,
     comprovante: l.tipo === 'saida' ? normalizarComprovante(l.comprovante) : null,
     dinheiro: l.forma === 'dinheiro' ? normalizarDetalhe(l.dinheiro) : null,
     dinheiroSemDetalhamento: l.dinheiro_sem_detalhamento === true,
+    versao: l.versao == null ? null : Number(l.versao),
   };
 }
 
@@ -254,8 +272,7 @@ export async function listarPessoas(): Promise<Pessoa[]> {
 }
 
 export async function listarCategorias(): Promise<Categoria[]> {
-  const { data, error } = await supabase.from('categorias').select('*').order('ordem').order('nome');
-  if (error) throw error;
+  const data = await carregarTodasPaginas((de, ate) => supabase.from('categorias').select('*', { count: 'exact' }).order('ordem').order('nome').order('id').range(de, ate));
   return (data ?? []) as Categoria[];
 }
 
@@ -291,16 +308,8 @@ export async function buscarLancamentos(f: Filtros, pagina = 1, porPagina = 100)
 }
 
 export async function exportarLancamentos(f: Filtros): Promise<Lancamento[]> {
-  const tudo: Lancamento[] = [];
-  for (;;) {
-    const { data, error } = await consultaLancamentos(f).range(tudo.length, tudo.length + 999);
-    if (error) throw error;
-    const linhas = (data ?? []).map((l) => normalizarLancamento(l as Record<string, unknown>));
-    tudo.push(...linhas);
-    if (tudo.length > 200_000) throw new Error('Muitos lançamentos para exportar de uma vez. Reduza o período.');
-    if (linhas.length < 1000) break;
-  }
-  return tudo;
+  const linhas = await carregarTodasPaginas((de, ate) => consultaLancamentos(f).range(de, ate));
+  return linhas.map((l) => normalizarLancamento(l as Record<string, unknown>));
 }
 
 export async function resumo(f: Filtros, grupo: 'total' | 'dia' | 'mes'): Promise<LinhaResumo[]> {
@@ -321,13 +330,12 @@ export async function resumo(f: Filtros, grupo: 'total' | 'dia' | 'mes'): Promis
 
 export async function listarFechamentos(inicio: string, fim: string): Promise<Fechamento[]> {
   validarFiltros({ inicio, fim });
-  const { data, error } = await supabase
+  const data = await carregarTodasPaginas((de, ate) => supabase
     .from('fechamentos')
-    .select('*')
+    .select('*', { count: 'exact' })
     .gte('data', inicio)
     .lte('data', fim)
-    .order('data');
-  if (error) throw error;
+    .order('data').range(de, ate));
   return (data ?? []) as Fechamento[];
 }
 

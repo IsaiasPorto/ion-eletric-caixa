@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { carregarTodasPaginas, confirmarMutacao } from './paginacao';
 import { hojeBahia, nomeMes } from './caixa';
 
 /** Seções da aba Materiais, na ordem dos botões no topo. */
@@ -161,7 +162,7 @@ export function extrairMedida(nome: string): number | null {
     const valor = achado[1] !== undefined
       ? Number(achado[1]) / Number(achado[2])
       : Number(achado[3].replace(',', '.'));
-    numeros.push({ valor, indice: achado.index, fim: achado.index + achado[0].length });
+    if (Number.isFinite(valor)) numeros.push({ valor, indice: achado.index, fim: achado.index + achado[0].length });
   }
   if (numeros.length === 0) return null;
   const comUnidade = numeros.find((n) =>
@@ -265,32 +266,23 @@ export function faltasAtivas(faltas: Falta[]): Falta[] {
 // ===== Banco (RLS: membro aprovado; funcionário só no turno) =====
 
 export async function listarMateriais(): Promise<Material[]> {
-  const consultar = (colunas: string) => supabase
-    .from('materiais_loja')
-    .select(colunas)
-    .order('nome');
-  let { data, error } = await consultar(
+  const consultar = (colunas: string) => carregarTodasPaginas((de, ate) => supabase
+    .from('materiais_loja').select(colunas, { count: 'exact' }).order('nome').order('id').range(de, ate));
+  // Compatibilidade só para leitura; nenhum campo é descartado ao gravar.
+  const alternativas = [
     'id,secao,grupo,nome,preco,quantidade,tipo,comprimento_barra,preco_barra,criado_em,atualizado_em',
-  );
-  // Banco ainda sem alguma coluna nova (migration não aplicada): lê sem
-  // ela — tipo inferido pelo nome, barra no padrão de 6 m e preço da
-  // barra no valor que a tela calculava antes — sem derrubar a aba.
-  if (error && String(error.message).includes('preco_barra')) {
-    ({ data, error } = await consultar(
-      'id,secao,grupo,nome,preco,quantidade,tipo,comprimento_barra,criado_em,atualizado_em',
-    ));
+    'id,secao,grupo,nome,preco,quantidade,tipo,comprimento_barra,criado_em,atualizado_em',
+    'id,secao,grupo,nome,preco,quantidade,tipo,criado_em,atualizado_em',
+    'id,secao,nome,preco,quantidade,tipo,criado_em,atualizado_em',
+  ];
+  let data: unknown[] = [];
+  for (const [i, colunas] of alternativas.entries()) {
+    try { data = await consultar(colunas); break; }
+    catch (e) {
+      const codigo = (e as { code?: string })?.code;
+      if (i === alternativas.length - 1 || !['42703', 'PGRST204'].includes(codigo ?? '')) throw e;
+    }
   }
-  if (error && String(error.message).includes('comprimento_barra')) {
-    ({ data, error } = await consultar(
-      'id,secao,grupo,nome,preco,quantidade,tipo,criado_em,atualizado_em',
-    ));
-  }
-  if (error && String(error.message).includes('grupo')) {
-    ({ data, error } = await consultar(
-      'id,secao,nome,preco,quantidade,tipo,criado_em,atualizado_em',
-    ));
-  }
-  if (error) throw error;
   return ((data ?? []) as unknown as Record<string, unknown>[]).map((m) => ({
     id: String(m.id),
     secao: m.secao as SecaoCadastro,
@@ -336,36 +328,26 @@ export async function salvarMaterial(material: {
       ? (material.preco_barra ?? null)
       : null,
   };
-  const gravar = (c: Record<string, unknown>) => material.id
-    ? supabase.from('materiais_loja').update(c).eq('id', material.id)
-    : supabase.from('materiais_loja').insert(c);
-  let { error } = await gravar(campos);
-  if (error && String(error.message).includes('preco_barra')) {
-    const { preco_barra: _precoBarra, ...semPrecoBarra } = campos;
-    ({ error } = await gravar(semPrecoBarra));
+  // Não tentar novamente removendo colunas: isso perdia preço de barra,
+  // comprimento e tipo de cabo sem avisar que a migration estava pendente.
+  const resultado = material.id
+    ? await supabase.from('materiais_loja').update(campos).eq('id', material.id).select('id')
+    : await supabase.from('materiais_loja').insert(campos).select('id');
+  if (resultado.error && ['42703', 'PGRST204'].includes(resultado.error.code)) {
+    throw new Error('O banco ainda não tem todas as colunas de Materiais. Atualize as migrations antes de gravar; nenhum campo foi descartado.');
   }
-  if (error && String(error.message).includes('comprimento_barra')) {
-    const { comprimento_barra: _barra, preco_barra: _precoBarra, ...semBarra } = campos;
-    ({ error } = await gravar(semBarra));
-  }
-  if (error && String(error.message).includes('grupo')) {
-    const { grupo: _grupo, comprimento_barra: _barra, preco_barra: _precoBarra, ...semGrupo } = campos;
-    ({ error } = await gravar(semGrupo));
-  }
-  if (error) throw error;
+  confirmarMutacao(resultado);
 }
 
 export async function excluirMaterial(id: string): Promise<void> {
-  const { error } = await supabase.from('materiais_loja').delete().eq('id', id);
-  if (error) throw error;
+  confirmarMutacao(await supabase.from('materiais_loja').delete().eq('id', id).select('id'));
 }
 
 export async function listarFaltas(): Promise<Falta[]> {
-  const { data, error } = await supabase
+  const data = await carregarTodasPaginas((de, ate) => supabase
     .from('lista_faltas')
-    .select('id,nome,observacao,comprado_em,criado_em,atualizado_em')
-    .order('criado_em');
-  if (error) throw error;
+    .select('id,nome,observacao,comprado_em,criado_em,atualizado_em', { count: 'exact' })
+    .order('criado_em').order('id').range(de, ate));
   return ((data ?? []) as Record<string, unknown>[]).map((f) => ({
     id: String(f.id),
     nome: String(f.nome ?? ''),
@@ -382,23 +364,20 @@ export async function salvarFalta(falta: {
   observacao?: string;
 }): Promise<void> {
   const campos = { nome: falta.nome.trim(), observacao: (falta.observacao ?? '').trim() };
-  const { error } = falta.id
-    ? await supabase.from('lista_faltas').update(campos).eq('id', falta.id)
-    : await supabase.from('lista_faltas').insert(campos);
-  if (error) throw error;
+  confirmarMutacao(falta.id
+    ? await supabase.from('lista_faltas').update(campos).eq('id', falta.id).select('id')
+    : await supabase.from('lista_faltas').insert(campos).select('id'));
 }
 
 /** Quadradinho "comprado": marcar manda para o histórico do mês;
  *  desmarcar (no histórico) devolve para a lista ativa. */
 export async function marcarFaltaComprada(id: string, comprado: boolean): Promise<void> {
-  const { error } = await supabase
+  confirmarMutacao(await supabase
     .from('lista_faltas')
     .update({ comprado_em: comprado ? new Date().toISOString() : null })
-    .eq('id', id);
-  if (error) throw error;
+    .eq('id', id).select('id'));
 }
 
 export async function excluirFalta(id: string): Promise<void> {
-  const { error } = await supabase.from('lista_faltas').delete().eq('id', id);
-  if (error) throw error;
+  confirmarMutacao(await supabase.from('lista_faltas').delete().eq('id', id).select('id'));
 }

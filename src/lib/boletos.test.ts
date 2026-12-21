@@ -20,6 +20,9 @@ import configFonte from '../HistoricoBuscaConfig.tsx?raw';
 import migrationFonte from '../../supabase/migrations/202612171000_area_administrador_boletos.sql?raw';
 import migrationSecundarioFonte from '../../supabase/migrations/202612171100_admin_secundario.sql?raw';
 import migrationIonilsonFonte from '../../supabase/migrations/202612171300_admin_maximo_ionilson.sql?raw';
+import migrationEmailFonte from '../../supabase/migrations/202612161500_email_sem_confirmacao.sql?raw';
+import migrationP0Fonte from '../../supabase/migrations/202612211600_identidade_admin_maximo_uuid.sql?raw';
+import configTomlFonte from '../../supabase/config.toml?raw';
 
 const HOJE = '2026-12-17';
 function boleto(parcial: Partial<Boleto>): Boleto {
@@ -44,23 +47,33 @@ describe('administrador máximo sem e-mail no código', () => {
     expect(appFonte).toContain('eu.adminMaximo');
     expect(configFonte).toContain('idsAdminMaximo.has(p.id)');
   });
-  it('migration do repositório usa só placeholder fictício', () => {
-    expect(migrationFonte).toContain('administrador-maximo@exemplo.com');
-  });
-  it('máximo definitivo é só a conta da loja Ionilson, sem secundário nem e-mail real', () => {
-    expect(migrationIonilsonFonte).not.toMatch(/[a-z0-9._%+-]+@(gmail|googlemail)\.com/i);
-    expect(migrationIonilsonFonte).toContain("nome = 'Ionilson'");
-    expect(migrationIonilsonFonte).toContain('select false');
+  it('migrations históricas sanitizadas não concedem por e-mail nem usam placeholder', () => {
+    for (const fonte of [migrationFonte, migrationSecundarioFonte, migrationIonilsonFonte]) {
+      expect(fonte).not.toContain('@exemplo.com');
+      expect(fonte).not.toContain('normalizar_email_admin');
+      expect(fonte).toContain('select false');
+    }
     expect(migrationIonilsonFonte).toContain('proteger_nome_admin_maximo');
-    expect(migrationIonilsonFonte).not.toContain('administrador-secundario@exemplo.com');
     expect(configFonte).toContain('idsAdminMaximo.has(p.id) && p.id !== eu.id');
   });
-  it('caminho secundário antigo: migration histórica sem e-mail real', () => {
-    expect(migrationSecundarioFonte).not.toMatch(/[a-z0-9._%+-]+@(gmail|googlemail)\.com/i);
-    expect(migrationSecundarioFonte).toContain('administrador-secundario@exemplo.com');
-    expect(migrationSecundarioFonte).toContain('eh_usuario_conta_loja(p_user)');
-    expect(migrationSecundarioFonte).toContain('eh_usuario_admin_secundario(p_user)');
-    expect(migrationSecundarioFonte).toContain('caminho secundário do administrador');
+  it('P0: máximo é UUID imutável semeado uma vez, nunca e-mail', () => {
+    expect(migrationP0Fonte).toContain('create table if not exists public.identidade_admin_maximo');
+    expect(migrationP0Fonte).toContain('enable row level security');
+    expect(migrationP0Fonte).toContain('revoke all on public.identidade_admin_maximo from public, anon, authenticated');
+    expect(migrationP0Fonte).toContain('i.user_id = p_user');
+    expect(migrationP0Fonte).not.toMatch(/normalizar_email_admin\(u\.email\)\s*=/);
+    expect(migrationP0Fonte).not.toContain('profiles p\n       where p.id = p_user\n         and public.normalizar_email_admin');
+    expect(migrationP0Fonte).toContain('exatamente 1');
+    expect(migrationP0Fonte).toContain('drop trigger if exists confirmar_email_automatico on auth.users');
+    expect(migrationP0Fonte).not.toMatch(/[a-z0-9._%+-]+@(gmail|googlemail)\.com/i);
+  });
+  it('cadastro novo não nasce confirmado: sem trigger e config exige confirmação', () => {
+    expect(migrationEmailFonte).toContain('drop trigger if exists confirmar_email_automatico on auth.users');
+    expect(migrationEmailFonte).not.toContain('create trigger confirmar_email_automatico');
+    expect(migrationEmailFonte).not.toContain('email_confirmed_at :=');
+    expect(configTomlFonte).toContain('enable_confirmations = true');
+    expect(appFonte).toContain('Confirme seu e-mail pelo link');
+    expect(appFonte).not.toContain('Sem link de confirmação');
   });
 });
 

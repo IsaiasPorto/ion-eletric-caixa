@@ -8,48 +8,20 @@
 -- Aparelho sem PIN, mesmo aprovado como chefe, também não entra: é preciso
 -- estar logado com o e-mail da loja.
 --
--- ATENÇÃO (repositório público): o e-mail abaixo é um placeholder fictício
--- (administrador-maximo@exemplo.com). Em produção, esta migration foi
--- aplicada com o e-mail real da loja fora do repositório; não reaplique
--- este arquivo em produção sem trocar o placeholder pelo valor real, e
--- nunca grave o e-mail real aqui.
+-- ATENÇÃO (histórico sanitizado em 2026-12-21): originalmente o máximo era
+-- reconhecido por e-mail (placeholder neste repositório, e-mail real só em
+-- produção). Isso foi abolido: identidade máxima é o UUID imutável de
+-- public.identidade_admin_maximo (migration 202612211600). Neste arquivo
+-- histórico a função nasce negando todo mundo (fail-closed) para um replay
+-- nunca conceder poder por e-mail; a migration final semeia/ativa o UUID.
+-- Não reaplique migrations históricas em produção.
 
 -- ===== Identidade do administrador máximo =====
-
--- Normaliza e-mail para comparar: minúsculas, sem espaços e, no Gmail,
--- sem os pontos da parte local (o Gmail ignora esses pontos).
-create or replace function public.normalizar_email_admin(p_email text)
-returns text language sql immutable set search_path = public as $$
-  select case
-    when p_email is null or position('@' in btrim(p_email)) = 0 then ''
-    when lower(split_part(regexp_replace(btrim(p_email), '\s+', '', 'g'), '@', 2))
-         in ('gmail.com', 'googlemail.com')
-      then replace(lower(split_part(regexp_replace(btrim(p_email), '\s+', '', 'g'), '@', 1)), '.', '')
-           || '@gmail.com'
-    else lower(regexp_replace(btrim(p_email), '\s+', '', 'g'))
-  end
-$$;
-revoke execute on function public.normalizar_email_admin(text) from public, anon;
-grant execute on function public.normalizar_email_admin(text)
-  to authenticated, service_role;
 
 -- Este usuário (por id) é a conta de e-mail da loja?
 create or replace function public.eh_usuario_admin_maximo(p_user uuid)
 returns boolean language sql stable security definer set search_path = public as $$
-  select coalesce(
-    exists (
-      select 1 from auth.users u
-       where u.id = p_user
-         and public.normalizar_email_admin(u.email)
-             = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-    )
-    or exists (
-      select 1 from public.profiles p
-       where p.id = p_user
-         and public.normalizar_email_admin(p.email)
-             = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-    ),
-    false)
+  select false
 $$;
 revoke execute on function public.eh_usuario_admin_maximo(uuid) from public, anon;
 grant execute on function public.eh_usuario_admin_maximo(uuid)
@@ -129,23 +101,8 @@ revoke execute on function public.definir_papel(uuid, text) from public;
 grant execute on function public.definir_papel(uuid, text)
   to anon, authenticated, service_role;
 
--- Garante o papel de administrador da conta da loja, se ela já existir.
--- (Não cria conta nenhuma; se o e-mail ainda não tiver cadastro, nada muda.)
-do $$
-declare v_id uuid;
-begin
-  select p.id into v_id
-    from public.profiles p
-   where public.normalizar_email_admin(p.email)
-         = public.normalizar_email_admin('administrador-maximo@exemplo.com')
-   limit 1;
-  if v_id is not null then
-    insert into public.user_roles (user_id, role) values (v_id, 'admin')
-    on conflict (user_id) do update set role = 'admin';
-    perform public.marcar_ja_teve_admin();
-  end if;
-end;
-$$;
+-- (Histórico sanitizado: nenhum papel/nome é concedido por e-mail aqui;
+-- a migration 202612211600 garante o máximo pelo UUID semeado.)
 
 -- ===== Boletos da loja (só administrador máximo) =====
 

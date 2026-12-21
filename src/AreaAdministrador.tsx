@@ -183,7 +183,7 @@ export function AreaAdministrador({ avisar, abrirRelatorios, nomeCategoria, nome
       if (problema) return avisar(problema, true);
       setSalvando(true);
       try {
-        await atualizarBoleto(editando.id, rascunho);
+        await atualizarBoleto(editando.id, rascunho, editando.versao ?? null);
         avisar(editando.parcela_total
           ? `Parcela ${editando.parcela_numero}/${editando.parcela_total} atualizada.`
           : 'Boleto atualizado.');
@@ -245,10 +245,10 @@ export function AreaAdministrador({ avisar, abrirRelatorios, nomeCategoria, nome
     try {
       if (b.pago_em) {
         if (!window.confirm(`Reabrir o boleto "${b.nome}"? Ele volta para a pagar.`)) return;
-        await definirPagamentoBoleto(b.id, null);
+        await definirPagamentoBoleto(b.id, null, b.versao ?? null);
         avisar('Boleto reaberto: voltou para a pagar.');
       } else {
-        await definirPagamentoBoleto(b.id, hoje);
+        await definirPagamentoBoleto(b.id, hoje, b.versao ?? null);
         avisar(`Boleto "${b.nome}" marcado como pago hoje.`);
       }
       await carregar(true);
@@ -263,7 +263,7 @@ export function AreaAdministrador({ avisar, abrirRelatorios, nomeCategoria, nome
     if (!window.confirm(`Excluir o boleto "${b.nome}" de ${formatarBRL(b.valor)}? Isso não apaga lançamentos do caixa.`)) return;
     setPendente(b.id);
     try {
-      await excluirBoleto(b.id);
+      await excluirBoleto(b.id, b.versao ?? null);
       if (editando?.id === b.id) limparFormulario();
       avisar('Boleto excluído.');
       await carregar(true);

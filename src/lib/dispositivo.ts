@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { revogarDispositivoComSegredo, supabase } from './supabase';
 import type { Papel } from './dados';
 
 export type StatusDispositivo = 'pendente' | 'aprovado' | 'recusado' | 'revogado' | 'expirado';
@@ -135,9 +135,122 @@ export async function reivindicarPrimeiroAdminDispositivo(): Promise<void> {
   if (error) throw error;
 }
 
-export async function revogarProprioDispositivo(): Promise<void> {
-  const { error } = await supabase.rpc('revogar_proprio_dispositivo');
-  if (error) throw error;
+export async function revogarProprioDispositivo(): Promise<boolean> {
+  const ativo = contaDispositivoAtiva();
+  if (!ativo) return false;
+  return revogarDispositivoComSegredo(ativo.segredo);
+}
+
+const CHAVE_REVOGACOES_PENDENTES = 'ion-eletric-revogacoes-pendentes';
+
+interface RevogacaoPendente {
+  id: string;
+  nome: string;
+  segredo: string;
+  desde: string;
+}
+
+function lerRevogacoesPendentes(): RevogacaoPendente[] {
+  try {
+    const bruto = window.localStorage.getItem(CHAVE_REVOGACOES_PENDENTES);
+    const lista = bruto ? (JSON.parse(bruto) as RevogacaoPendente[]) : [];
+    return Array.isArray(lista) ? lista.filter((r) => r?.id && r?.segredo) : [];
+  } catch {
+    return [];
+  }
+}
+
+function salvarRevogacoesPendentes(lista: RevogacaoPendente[]) {
+  if (lista.length === 0) window.localStorage.removeItem(CHAVE_REVOGACOES_PENDENTES);
+  else window.localStorage.setItem(CHAVE_REVOGACOES_PENDENTES, JSON.stringify(lista));
+}
+
+export function revogacoesPendentes(): number {
+  return lerRevogacoesPendentes().length;
+}
+
+export interface ResultadoEncerramentoDispositivo {
+  haviaAparelhoAtivo: boolean;
+  /** true somente com confirmação do servidor de que revogou agora. */
+  revogadoNoServidor: boolean;
+  /** Rede falhou: segredo saiu da sessão, mas a revogação ficou na fila. */
+  revogacaoPendente: boolean;
+  mensagem: string | null;
+}
+
+const esperarTimeout = (ms: number) => new Promise<never>((_, reject) => {
+  window.setTimeout(() => reject(new Error('Tempo esgotado ao revogar o aparelho.')), ms);
+});
+
+/**
+ * Encerra a sessão do aparelho ATIVO revogando a aprovação no servidor
+ * ANTES de limpar o segredo local (sair, trocar de usuário ou bloquear).
+ * Outros aparelhos conhecidos neste navegador não são tocados: trocar para
+ * um deles depois não revoga o outro, só a sessão ativa que está saindo.
+ *
+ * Se a rede falhar, não finge revogação: o segredo sai da coleção ativa
+ * (este navegador não entra mais com ele) e vai para uma fila local de
+ * revogação pendente, tentada de novo a cada abertura do app; a mensagem
+ * avisa para pedir a revogação ao administrador se ela não concluir.
+ * O usuário nunca fica preso esperando a rede (timeout curto).
+ */
+export async function encerrarDispositivoAtivo(opcoes: {
+  revogar?: (segredo: string) => Promise<boolean>;
+  timeoutMs?: number;
+} = {}): Promise<ResultadoEncerramentoDispositivo> {
+  const ativo = contaDispositivoAtiva();
+  if (!ativo) {
+    return { haviaAparelhoAtivo: false, revogadoNoServidor: false, revogacaoPendente: false, mensagem: null };
+  }
+  const revogar = opcoes.revogar ?? revogarDispositivoComSegredo;
+  try {
+    const revogou = await Promise.race([revogar(ativo.segredo), esperarTimeout(opcoes.timeoutMs ?? 8_000)]);
+    removerContaDispositivo(ativo.id);
+    return {
+      haviaAparelhoAtivo: true,
+      revogadoNoServidor: revogou,
+      revogacaoPendente: false,
+      mensagem: revogou
+        ? null
+        : 'Este aparelho já não estava ativo no servidor (revogado, recusado ou vencido); o acesso local foi removido.',
+    };
+  } catch {
+    const fila = lerRevogacoesPendentes().filter((r) => r.id !== ativo.id);
+    fila.push({ id: ativo.id, nome: ativo.nome, segredo: ativo.segredo, desde: new Date().toISOString() });
+    salvarRevogacoesPendentes(fila);
+    removerContaDispositivo(ativo.id);
+    return {
+      haviaAparelhoAtivo: true,
+      revogadoNoServidor: false,
+      revogacaoPendente: true,
+      mensagem: 'Não foi possível confirmar a revogação deste aparelho no servidor. O acesso foi removido deste navegador e a revogação será tentada de novo ao abrir o site; se continuar, peça ao administrador para revogar este aparelho em Configurações.',
+    };
+  }
+}
+
+/**
+ * Tenta concluir revogações que ficaram pendentes por falha de rede.
+ * Resposta do servidor (revogou agora ou já não estava ativo) encerra o
+ * item da fila; falha de rede mantém o item para a próxima abertura.
+ */
+export async function tentarRevogacoesPendentes(opcoes: {
+  revogar?: (segredo: string) => Promise<boolean>;
+} = {}): Promise<{ resolvidas: number; restantes: number }> {
+  const revogar = opcoes.revogar ?? revogarDispositivoComSegredo;
+  const fila = lerRevogacoesPendentes();
+  if (fila.length === 0) return { resolvidas: 0, restantes: 0 };
+  const restantes: RevogacaoPendente[] = [];
+  let resolvidas = 0;
+  for (const item of fila) {
+    try {
+      await revogar(item.segredo);
+      resolvidas += 1;
+    } catch {
+      restantes.push(item);
+    }
+  }
+  salvarRevogacoesPendentes(restantes);
+  return { resolvidas, restantes: restantes.length };
 }
 
 export async function listarSolicitacoesDispositivo(): Promise<SolicitacaoDispositivo[]> {

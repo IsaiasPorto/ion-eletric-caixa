@@ -8,7 +8,10 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -b --noEmit",
+    "test:db": "node tests/integridade-db.mjs && node tests/identidade-admin-maximo-db.mjs && node tests/pacotes-a-b-db.mjs",
+    "check:segredos": "node scripts/verificar-sem-segredos.mjs",
+    "check": "npm run check:segredos && npm run typecheck && npm test && npm run test:db && npm run build"
   },
   "keywords": [],
   "author": "",
@@ -21,6 +24,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

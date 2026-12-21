@@ -464,20 +464,34 @@ function graficoEvolucaoPdf(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: nu
   pdf.textoQuebrado('Saldo dos lançamentos: ' + formatarBRL(r.saldo) + (r.saldo >= 0 ? ' (sobrou no período).' : ' (saiu mais do que entrou).'), gx, y + h - 16, gw, 8.5, 'F1', MUTED, 11);
 }
 
-function barrasHorizontais(pdf: Pdf, titulo: string, explicacao: string, grupos: GrupoBI[], x: number, y: number, w: number, h: number, limite = 6) {
+function barrasHorizontais(pdf: Pdf, titulo: string, explicacao: string, grupos: GrupoBI[], x: number, y: number, w: number, h: number, limite = 6, categorias = false) {
   pdf.retangulo(x, y, w, h, BRANCO, [0.894, 0.843, 0.749]);
   pdf.texto(titulo, x + 18, y + 28, 16, 'F3', PETROLEO);
   pdf.textoQuebrado(explicacao, x + 18, y + 47, w - 36, 8.2, 'F1', MUTED, 11);
   const itens = grupos.slice(0, limite);
-  const max = Math.max(1, ...itens.map((g) => g.entradas));
+  const max = Math.max(1, ...itens.map((g) => categorias ? g.entradas + g.saidas : g.entradas));
   const inicio = y + 82;
   const alturaLinha = Math.min(34, (h - 96) / Math.max(1, itens.length));
+  const percentual = (valor: number) => valor > 0 && valor < 0.1 ? '<0,1%' : `${valor.toFixed(1).replace('.', ',')}%`;
   itens.forEach((g, i) => {
     const yy = inicio + i * alturaLinha;
     pdf.texto(g.rotulo.slice(0, 24), x + 18, yy + 10, 8.5, 'F2', PETROLEO);
-    pdf.retangulo(x + 18, yy + 15, w - 126, 7, BEGE);
-    pdf.retangulo(x + 18, yy + 15, Math.max(2, ((w - 126) * g.entradas) / max), 7, CORES_FORMA_PDF[g.chave] ?? CORES_GRAFICO_PDF[i % CORES_GRAFICO_PDF.length]);
-    pdf.texto(`${formatarBRL(g.entradas)} · ${g.participacaoEntradas.toFixed(0)}%`, x + w - 18, yy + 12, 7.8, 'F1', MUTED, 'direita');
+    const larguraUtil = categorias ? w - 300 : w - 126;
+    pdf.retangulo(x + 18, yy + 15, larguraUtil, 7, BEGE);
+    if (g.entradas > 0) {
+      pdf.retangulo(x + 18, yy + 15, Math.max(2, (larguraUtil * g.entradas) / max), 7, CORES_FORMA_PDF[g.chave] ?? CORES_GRAFICO_PDF[i % CORES_GRAFICO_PDF.length]);
+    }
+    if (categorias && g.saidas > 0) {
+      const inicioSaida = x + 18 + (larguraUtil * g.entradas) / max;
+      pdf.retangulo(inicioSaida, yy + 15, Math.max(2, (larguraUtil * g.saidas) / max), 7, VERMELHO);
+    }
+    const texto = categorias
+      ? [
+          g.entradas > 0 ? `Entradas ${formatarBRL(g.entradas)} · ${percentual(g.participacaoEntradas)}` : '',
+          g.saidas > 0 ? `Saídas ${formatarBRL(g.saidas)} · ${percentual(g.participacaoSaidas)}` : '',
+        ].filter(Boolean).join('  |  ') || 'Sem movimento · 0,0%'
+      : `${formatarBRL(g.entradas)} · ${percentual(g.participacaoEntradas)}`;
+    pdf.texto(texto, x + w - 18, yy + 12, 7.8, 'F1', MUTED, 'direita');
   });
   if (!itens.length) pdf.texto('Sem dados neste recorte.', x + 18, inicio + 14, 9, 'F1', MUTED);
 }
@@ -545,9 +559,9 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
   cabecalhoPdf(pdf, dados, 2);
   pdf.texto('Detalhes que ajudam', 42, 122, 25, 'F3', PETROLEO);
   pdf.texto('a decidir', 286, 122, 25, 'F4', DOURADO_ESCURO);
-  pdf.textoQuebrado('Categoria mostra o tipo de movimento que mais trouxe entradas no período.', 42, 143, 730, 9, 'F1', MUTED, 12);
+  pdf.textoQuebrado('Categoria mostra entradas e saídas com percentuais calculados em bases separadas.', 42, 143, 730, 9, 'F1', MUTED, 12);
 
-  barrasHorizontais(pdf, 'Categorias', 'Entradas por categoria, da maior para a menor.', r.porCategoria, 42, 174, 758, 218, 6);
+  barrasHorizontais(pdf, 'Categorias', 'Entradas sobre o total de entradas; saídas sobre o total de saídas.', r.porCategoria, 42, 174, 758, 218, 6, true);
   tabelaResumoPdf(pdf, dados, 42, 410, 500);
 
   pdf.retangulo(558, 410, 242, 178, PETROLEO, DOURADO);

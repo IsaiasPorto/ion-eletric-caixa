@@ -1,13 +1,18 @@
 import { supabase } from './supabase';
+import {
+  limparChavesIdempotentes,
+  obterChavesIdempotentes,
+} from './idempotencia';
+import { carregarTodasPaginas, confirmarMutacao } from './paginacao';
 import { dataValida, fimMes, hojeBahia, nomeMes, partesData } from './caixa';
 
-// Administrador máximo da loja: somente a conta de e-mail da loja enxerga
+// Administrador máximo da loja: somente a conta da loja (UUID imutável no banco) enxerga
 // a Área do Administrador (boletos) e ela não pode ser removida nem
-// rebaixada. Quem é essa conta é segredo do banco: a tela pergunta via
+// rebaixada. Quem é essa conta é definido só no banco: a tela pergunta via
 // RPC eh_admin_maximo() (ver carregarEu em dados.ts) e nenhum e-mail real
 // fica escrito no código — este arquivo vai para o bundle público do site
 // e para o repositório público. A trava de verdade está no banco
-// (migration 202612171000_area_administrador_boletos.sql).
+// (migration 202612211600_identidade_admin_maximo_uuid.sql).
 
 export interface Boleto {
   id: string;
@@ -24,6 +29,8 @@ export interface Boleto {
   observacao: string;
   criado_em: string;
   atualizado_em: string;
+  /** Versão otimista de edição (null antes da migration A5). */
+  versao?: number | null;
 }
 
 export type StatusBoleto = 'atrasado' | 'vencendo' | 'em_dia' | 'pago';
@@ -281,6 +288,7 @@ function normalizarBoleto(linha: Record<string, unknown>): Boleto {
     observacao: String(linha.observacao ?? ''),
     criado_em: String(linha.criado_em ?? ''),
     atualizado_em: String(linha.atualizado_em ?? ''),
+    versao: linha.versao == null ? null : Number(linha.versao),
   };
 }
 
@@ -294,14 +302,25 @@ export async function contarBoletosAtrasados(hoje: string = hojeBahia()): Promis
   return count ?? 0;
 }
 
+function rpcAusente(error: unknown): boolean {
+  const e = (error ?? {}) as { code?: string; message?: string };
+  return ['42883', 'PGRST202', 'PGRST204', '42703'].includes(String(e.code ?? ''))
+    || /does not exist|schema cache|could not find the (function|column)/i.test(String(e.message ?? ''));
+}
+
 export async function listarBoletos(): Promise<Boleto[]> {
-  const { data, error } = await supabase
+  const consultar = (colunas: string) => carregarTodasPaginas((de, ate) => supabase
     .from('boletos')
-    .select('id,nome,material,grupo_id,parcela_numero,parcela_total,fornecedor,categoria,valor,vencimento,pago_em,observacao,criado_em,atualizado_em')
-    .order('vencimento', { ascending: true })
-    .limit(2000);
-  if (error) throw error;
-  return ordenarBoletos(((data ?? []) as Record<string, unknown>[]).map(normalizarBoleto));
+    .select(colunas, { count: 'exact' })
+    .order('vencimento', { ascending: true }).order('id').range(de, ate));
+  let data;
+  try {
+    data = await consultar('id,nome,material,grupo_id,parcela_numero,parcela_total,fornecedor,categoria,valor,vencimento,pago_em,observacao,criado_em,atualizado_em,versao');
+  } catch (e) {
+    if (!rpcAusente(e)) throw e;
+    data = await consultar('id,nome,material,grupo_id,parcela_numero,parcela_total,fornecedor,categoria,valor,vencimento,pago_em,observacao,criado_em,atualizado_em');
+  }
+  return ordenarBoletos(((data ?? []) as unknown as Record<string, unknown>[]).map(normalizarBoleto));
 }
 
 function payload(r: RascunhoBoleto) {
@@ -322,40 +341,99 @@ function payload(r: RascunhoBoleto) {
 }
 
 export async function criarBoleto(r: RascunhoBoleto): Promise<void> {
-  const { error } = await supabase.from('boletos').insert(payload(r));
-  if (error) throw error;
+  await criarBoletoParcelado(r, [{
+    numero: 1, total: 1, valor: r.valor as number, vencimento: r.vencimento,
+  }]);
 }
 
-export async function atualizarBoleto(id: string, r: RascunhoBoleto): Promise<void> {
-  const { error } = await supabase.from('boletos').update(payload(r)).eq('id', id);
-  if (error) throw error;
+export async function atualizarBoleto(
+  id: string,
+  r: RascunhoBoleto,
+  versaoEsperada?: number | null,
+): Promise<void> {
+  const dados = payload(r);
+  const { error } = await supabase.rpc('atualizar_boleto_conflito', {
+    p_id: id,
+    p_versao_esperada: versaoEsperada ?? null,
+    p_nome: dados.nome,
+    p_material: dados.material,
+    p_grupo_id: dados.grupo_id,
+    p_parcela_numero: dados.parcela_numero,
+    p_parcela_total: dados.parcela_total,
+    p_fornecedor: dados.fornecedor,
+    p_categoria: dados.categoria,
+    p_valor: dados.valor,
+    p_vencimento: dados.vencimento,
+    p_pago_em: dados.pago_em,
+    p_observacao: dados.observacao,
+  });
+  if (!error) return;
+  if (!rpcAusente(error)) throw error;
+  // Migration A5 ainda não aplicada: caminho antigo, sem trava.
+  confirmarMutacao(await supabase.from('boletos').update(dados).eq('id', id).select('id'));
 }
 
-export async function definirPagamentoBoleto(id: string, pagoEm: string | null): Promise<void> {
-  const { error } = await supabase.from('boletos').update({ pago_em: pagoEm }).eq('id', id);
-  if (error) throw error;
+export async function definirPagamentoBoleto(
+  id: string,
+  pagoEm: string | null,
+  versaoEsperada?: number | null,
+): Promise<void> {
+  const { error } = await supabase.rpc('definir_pagamento_boleto_conflito', {
+    p_id: id, p_versao_esperada: versaoEsperada ?? null, p_pago_em: pagoEm,
+  });
+  if (!error) return;
+  if (!rpcAusente(error)) throw error;
+  confirmarMutacao(await supabase.from('boletos').update({ pago_em: pagoEm }).eq('id', id).select('id'));
 }
 
-export async function excluirBoleto(id: string): Promise<void> {
-  const { error } = await supabase.from('boletos').delete().eq('id', id);
-  if (error) throw error;
+export async function excluirBoleto(
+  id: string,
+  versaoEsperada?: number | null,
+): Promise<void> {
+  const { error } = await supabase.rpc('excluir_boleto_conflito', {
+    p_id: id, p_versao_esperada: versaoEsperada ?? null,
+  });
+  if (!error) return;
+  if (!rpcAusente(error)) throw error;
+  confirmarMutacao(await supabase.from('boletos').delete().eq('id', id).select('id'));
 }
 
-/** Cadastra todas as parcelas de uma vez, ligadas pelo mesmo grupo. */
+/**
+ * Cadastra todas as parcelas de uma vez, ligadas pelo mesmo grupo.
+ * Idempotente (A4): as chaves pendentes só são limpas após o servidor
+ * confirmar; repetir após timeout devolve as parcelas originais.
+ */
 export async function criarBoletoParcelado(
   base: RascunhoBoleto,
   parcelas: ParcelaGerada[],
 ): Promise<void> {
-  const grupoId = parcelas.length > 1 ? crypto.randomUUID() : null;
-  const linhas = parcelas.map((parcela) => payload({
-    ...base,
-    valor: parcela.valor,
-    vencimento: parcela.vencimento,
-    pagoEm: parcelas.length === 1 ? base.pagoEm : null,
-    grupoId,
-    parcelaNumero: parcelas.length > 1 ? parcela.numero : null,
-    parcelaTotal: parcelas.length > 1 ? parcela.total : null,
+  const grupoId = parcelas.length > 1
+    ? obterChavesIdempotentes('boleto-grupo', 1)[0]
+    : null;
+  const chaves = obterChavesIdempotentes('boleto-parcelas', parcelas.length);
+  const linhas = parcelas.map((parcela, i) => ({
+    ...payload({
+      ...base,
+      valor: parcela.valor,
+      vencimento: parcela.vencimento,
+      pagoEm: parcelas.length === 1 ? base.pagoEm : null,
+      grupoId,
+      parcelaNumero: parcelas.length > 1 ? parcela.numero : null,
+      parcelaTotal: parcelas.length > 1 ? parcela.total : null,
+    }),
+    client_id: chaves[i],
   }));
-  const { error } = await supabase.from('boletos').insert(linhas);
-  if (error) throw error;
+  const { error } = await supabase.rpc('criar_boletos_idempotente', {
+    p_linhas: linhas,
+  });
+  if (error) {
+    if (!rpcAusente(error)) throw error;
+    // Migration A4 ainda não aplicada: insert direto antigo (sem
+    // client_id, que a tabela ainda não tem).
+    const semChave = linhas.map(({ client_id: _chave, ...resto }) => resto);
+    const direto = await supabase.from('boletos').insert(semChave);
+    if (direto.error) throw direto.error;
+  }
+  limparChavesIdempotentes('boleto-parcelas');
+  limparChavesIdempotentes('boleto-grupo');
 }

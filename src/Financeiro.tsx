@@ -82,6 +82,7 @@ import './financeiro.css';
 export interface FinanceiroProps {
   eu: Eu;
   hoje?: string;
+  ativo?: boolean;
   avisar?: (texto: string, erro?: boolean) => void;
 }
 
@@ -158,13 +159,14 @@ function CabecalhoSecao({ sobretitulo, titulo, children }: {
 // Componente
 // ---------------------------------------------------------------------------
 
-export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
+export function Financeiro({ eu, hoje: hojeProp, avisar, ativo = true }: FinanceiroProps) {
   const hoje = hojeProp && dataValida(hojeProp) ? hojeProp : hojeBahia();
   const admin = eu.papel === 'admin';
 
   const [dados, setDados] = useState<DadosFinanceiro | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [ocupado, setOcupado] = useState<string | null>(null);
+  const ocupadoRef = useRef(false);
   const [recado, setRecado] = useState<{ texto: string; erro: boolean } | null>(null);
   const seqRef = useRef(0);
 
@@ -188,10 +190,21 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
     }
   }, [admin, hoje, eu.adminMaximo, notificar]);
 
-  useEffect(() => { void carregar(); }, [carregar]);
+  useEffect(() => { void carregar(); return () => { ++seqRef.current; }; }, [carregar]);
+  useEffect(() => {
+    if (!ativo || !admin) return;
+    const conferir = () => {
+      if (!ocupadoRef.current && document.visibilityState === 'visible') void carregar(true);
+    };
+    const intervalo = window.setInterval(conferir, 45000);
+    document.addEventListener('visibilitychange', conferir);
+    return () => { window.clearInterval(intervalo); document.removeEventListener('visibilitychange', conferir); };
+  }, [ativo, admin, carregar]);
 
   /** Executa uma escrita, avisa e recarrega (silencioso). */
   const executar = useCallback(async (chave: string, acao: () => Promise<string>) => {
+    if (ocupadoRef.current) return false;
+    ocupadoRef.current = true;
     setOcupado(chave);
     try {
       const mensagem = await acao();
@@ -202,6 +215,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
       notificar(e instanceof Error ? e.message : 'Não foi possível concluir. Tente novamente.', true);
       return false;
     } finally {
+      ocupadoRef.current = false;
       setOcupado(null);
     }
   }, [carregar, notificar]);
@@ -334,6 +348,12 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
   }
 
   const cartao = dados.cartao.dados;
+  const saldoDisponivelOk = !dados.gaveta.erro && !dados.saldosContas.erro;
+  const recebiveisOk = !dados.cartao.erro && !dados.contasReceber.erro;
+  const saldoCompleto = saldoDisponivelOk && recebiveisOk;
+  const projecaoCompleta = saldoCompleto && !dados.boletos.erro;
+  const cartaoEstimado = cartao.aCair.some((item) => item.taxaPercentual === null);
+  const valorOuIndisponivel = (valor: number, disponivel: boolean) => disponivel ? formatarBRL(valor) : 'Indisponível';
   const agendaCartao = cartao.aCair.slice(0, 40);
 
   return (
@@ -350,7 +370,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
           <p className="sobretitulo">Gestão da loja</p>
           <h2 className="fin-titulo">Financeiro</h2>
           <p className="nota fin-subtitulo">
-            Saldo real, o que vai cair, o que vence e a conferência do dia — {formatarData(hoje)}.
+            Saldo disponível, recebíveis, vencimentos e conferência do dia — {formatarData(hoje)}.
           </p>
         </div>
         <button
@@ -374,30 +394,37 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
 
       {/* 1. Saldo real consolidado */}
       <section className="cartao fin-secao fin-saldo" aria-label="Saldo real consolidado">
-        <CabecalhoSecao sobretitulo="Saldo real" titulo="Quanto a loja tem" />
+        <CabecalhoSecao sobretitulo="Posição financeira" titulo="Disponível e a receber" />
+        <AvisoSecao texto={!saldoCompleto ? 'Dados incompletos; os valores indisponíveis não foram tratados como zero. Atualize para conferir a posição financeira.' : null} />
         <AvisoSecao texto={dados.gaveta.erro ?? dados.saldosContas.erro} />
+        <AvisoSecao texto={cartaoEstimado ? 'Há recebíveis de cartão sem taxa confirmada; os valores a cair são estimativas até a configuração.' : null} />
         <div className="fin-saldo-grade">
           <article className="fin-saldo-cartao">
             <span>Gaveta</span>
-            <strong>{formatarBRL(gaveta)}</strong>
+            <strong>{valorOuIndisponivel(gaveta, !dados.gaveta.erro)}</strong>
             <small>Dinheiro físico contado</small>
           </article>
           <article className="fin-saldo-cartao">
             <span>Banco</span>
-            <strong>{formatarBRL(totalBanco)}</strong>
-            <small>{dados.saldosContas.dados.length === 0
+            <strong>{valorOuIndisponivel(totalBanco, !dados.saldosContas.erro)}</strong>
+            <small>{dados.saldosContas.erro ? 'Não foi possível consultar' : dados.saldosContas.dados.length === 0
               ? 'Nenhuma conta cadastrada'
               : dados.saldosContas.dados.map((c) => c.nome).join(' · ')}</small>
           </article>
           <article className="fin-saldo-cartao">
             <span>A cair</span>
-            <strong>{formatarBRL(aCair)}</strong>
-            <small>Cartão {formatarBRL(aCairCartao)} · A receber {formatarBRL(totalReceber)}</small>
+            <strong>{valorOuIndisponivel(aCair, recebiveisOk)}</strong>
+            <small>Cartão {valorOuIndisponivel(aCairCartao, !dados.cartao.erro)} · A receber {valorOuIndisponivel(totalReceber, !dados.contasReceber.erro)}</small>
           </article>
           <article className="fin-saldo-cartao fin-saldo-total">
-            <span>Total consolidado</span>
-            <strong>{formatarBRL(saldoTotal)}</strong>
-            <small>Gaveta + banco + a cair</small>
+            <span>Disponível agora</span>
+            <strong>{valorOuIndisponivel(gaveta + totalBanco, saldoDisponivelOk)}</strong>
+            <small>Gaveta + banco, sem recebíveis</small>
+          </article>
+          <article className="fin-saldo-cartao">
+            <span>Disponível + a receber</span>
+            <strong>{valorOuIndisponivel(saldoTotal, saldoCompleto)}</strong>
+            <small>Antes dos pagamentos futuros</small>
           </article>
         </div>
         <SaldosBanco
@@ -449,7 +476,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
                         <ReceberBotao
                           ocupado={ocupado === `receber-${c.id}`}
                           aoConfirmar={(forma) => executar(`receber-${c.id}`, async () => {
-                            await marcarContaRecebida(c.id, forma, hoje);
+                            await marcarContaRecebida(c.id, forma, hoje, c.versao ?? null);
                             return `Recebido de ${c.cliente} registrado.`;
                           })}
                         />
@@ -458,7 +485,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
                           className="botao fantasma pequeno"
                           disabled={ocupado !== null}
                           onClick={() => void executar(`receber-${c.id}`, async () => {
-                            await desfazerContaRecebida(c.id);
+                            await desfazerContaRecebida(c.id, c.versao ?? null);
                             return 'Conta reaberta.';
                           })}
                         >
@@ -471,7 +498,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
                         onClick={() => {
                           if (!window.confirm(`Excluir a conta de ${c.cliente} (${formatarBRL(c.valor)})?`)) return;
                           void executar(`receber-excluir-${c.id}`, async () => {
-                            await excluirContaReceber(c.id);
+                            await excluirContaReceber(c.id, c.versao ?? null);
                             return 'Conta excluída.';
                           });
                         }}
@@ -489,21 +516,21 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
         {/* 4. Projeção 30 dias (antes do cartão no mobile: decisão primeiro) */}
         <section className="cartao fin-secao" aria-label="Projeção de 30 dias">
           <CabecalhoSecao sobretitulo="Próximos 30 dias" titulo="Projeção do saldo" />
-          <AvisoSecao texto={dados.boletos.erro
-            ? `${dados.boletos.erro} Sem os boletos, a projeção considera só as entradas previstas.`
-            : null} />
-          {projecao && (
+          <AvisoSecao texto={dados.boletos.erro} />
+          <AvisoSecao texto={!saldoCompleto ? 'Não foi possível calcular uma projeção confiável: saldos ou recebíveis indisponíveis.' : null} />
+          {projecao && saldoCompleto && (
+
             <>
               <div className="fin-resumo-linha">
                 <span>Hoje <strong>{formatarBRL(projecao.saldoInicial)}</strong></span>
                 <span>Entradas <strong className="fin-positivo">+{formatarBRL(projecao.totalEntradas)}</strong></span>
-                <span>Boletos <strong className="fin-negativo">−{formatarBRL(projecao.totalSaidas)}</strong></span>
-                <span>Em 30 dias <strong>{formatarBRL(projecao.saldoFinal)}</strong></span>
+                <span>Boletos <strong className="fin-negativo">{projecaoCompleta ? `−${formatarBRL(projecao.totalSaidas)}` : 'Não incluídos'}</strong></span>
+                <span>{projecaoCompleta ? 'Em 30 dias' : 'Em 30 dias (parcial)'} <strong>{formatarBRL(projecao.saldoFinal)}</strong></span>
               </div>
               <p className={projecao.saldoMinimo < 0 ? 'fin-minimo fin-negativo' : 'fin-minimo'}>
-                Saldo mínimo: <strong>{formatarBRL(projecao.saldoMinimo)}</strong> em{' '}
+                {projecaoCompleta ? 'Saldo mínimo:' : 'Saldo mínimo parcial:'} <strong>{formatarBRL(projecao.saldoMinimo)}</strong> em{' '}
                 {formatarData(projecao.dataSaldoMinimo)} ({diaDaSemanaCurto(projecao.dataSaldoMinimo)})
-                {projecao.saldoMinimo < 0 ? ' — nesse dia faltaria dinheiro; antecipe recebimentos ou renegocie vencimentos.' : '.'}
+                {projecaoCompleta && projecao.saldoMinimo < 0 ? ' — nesse dia faltaria dinheiro; antecipe recebimentos ou renegocie vencimentos.' : '.'}
               </p>
               <GraficoProjecao dias={projecao.serie} hoje={hoje} />
               <p className="nota fin-legenda">
@@ -643,7 +670,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
                       className="botao fantasma pequeno"
                       disabled={ocupado !== null}
                       onClick={() => void executar(`fixa-${f.id}`, async () => {
-                        await alternarContaFixa(f.id, !f.ativa);
+                        await alternarContaFixa(f.id, !f.ativa, f.versao ?? null);
                         return f.ativa ? `“${f.nome}” pausada.` : `“${f.nome}” reativada.`;
                       })}
                     >
@@ -655,7 +682,7 @@ export function Financeiro({ eu, hoje: hojeProp, avisar }: FinanceiroProps) {
                       onClick={() => {
                         if (!window.confirm(`Excluir a conta fixa “${f.nome}”? Os boletos já gerados continuam.`)) return;
                         void executar(`fixa-excluir-${f.id}`, async () => {
-                          await excluirContaFixa(f.id);
+                          await excluirContaFixa(f.id, f.versao ?? null);
                           return 'Conta fixa excluída.';
                         });
                       }}
@@ -831,7 +858,7 @@ function TaxaVenda({ recebivel: r, ocupado, executar, notificar }: {
               return notificar(`Informe o desconto em R$, entre zero e ${formatarBRL(r.bruto)}.`, true);
             }
             void executar(`taxa-${r.lancamentoId}`, async () => {
-              await atualizarTaxaLancamento(r.lancamentoId, desconto);
+              await atualizarTaxaLancamento(r.lancamentoId, desconto, r.versao ?? null);
               return `Desconto de ${formatarBRL(desconto)} aplicado só nesta venda (${equivalente?.toLocaleString('pt-BR')}%). Líquido e totais recalculados.`;
             }).then((ok) => { if (ok) setEditando(false); });
           }}
@@ -842,7 +869,7 @@ function TaxaVenda({ recebivel: r, ocupado, executar, notificar }: {
           <button
             type="button" className="botao secundario pequeno" disabled={ocupado}
             onClick={() => void executar(`taxa-${r.lancamentoId}`, async () => {
-              await atualizarTaxaLancamento(r.lancamentoId, null);
+              await atualizarTaxaLancamento(r.lancamentoId, null, r.versao ?? null);
               return 'Desconto manual removido: esta venda voltou ao padrão da bandeira.';
             }).then((ok) => { if (ok) setEditando(false); })}
           >
@@ -904,7 +931,7 @@ function SaldosBanco({ dados, ocupado, executar, euId, notificar }: {
                     const saldo = parseSaldo(valorEditado);
                     if (saldo === null) return notificar('Informe um saldo válido.', true);
                     void executar(`saldo-${conta.id}`, async () => {
-                      await salvarSaldoConta({ id: conta.id, nome: conta.nome, saldo, atualizadoPor: euId });
+                      await salvarSaldoConta({ id: conta.id, nome: conta.nome, saldo, atualizadoPor: euId, versaoEsperada: conta.versao ?? null });
                       return `Saldo de “${conta.nome}” atualizado.`;
                     }).then((ok) => { if (ok) setEditando(null); });
                   }}
@@ -932,7 +959,7 @@ function SaldosBanco({ dados, ocupado, executar, euId, notificar }: {
                       onClick={() => {
                         if (!window.confirm(`Excluir a conta “${conta.nome}” do saldo consolidado?`)) return;
                         void executar(`saldo-excluir-${conta.id}`, async () => {
-                          await excluirSaldoConta(conta.id);
+                          await excluirSaldoConta(conta.id, conta.versao ?? null);
                           return 'Conta excluída.';
                         });
                       }}

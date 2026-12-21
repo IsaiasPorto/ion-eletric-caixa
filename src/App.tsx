@@ -19,6 +19,7 @@ import {
   nomeMes,
   parseValor,
   dataFutura,
+  dataValida,
   podeLancarNaData,
   partesData,
   progressoMeta,
@@ -63,6 +64,7 @@ import {
   type VendaAnterior,
 } from './lib/dados';
 import { supabase, supabaseConfigurado } from './lib/supabase';
+import { confirmarMutacao } from './lib/paginacao';
 import {
   ACEITE_COMPROVANTE,
   apagarObjetoComprovante,
@@ -115,13 +117,13 @@ function CampoTaxaManual({ valorVenda, texto, aoMudar, disabled }: {
   const valido = desconto !== null && valorVenda !== null && valorVenda > 0
     && desconto >= 0 && desconto <= valorVenda;
   const dica = texto.trim() === ''
-    ? 'Em branco usa a taxa da bandeira'
+    ? 'Desconto em R$ · em branco usa a bandeira'
     : valido
       ? `${percentualDoDesconto(valorVenda, desconto).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}% · líquido ${formatarBRL(liquidoDoDesconto(valorVenda, desconto))}`
       : 'Informe de R$ 0 até o valor da venda';
   return (
     <label className="campo-taxa-manual">
-      <span>Taxa manual (R$ descontado)</span>
+      <span>Taxa manual (R$)</span>
       <input inputMode="decimal" autoComplete="off" placeholder="Opcional"
         value={texto} disabled={disabled} onChange={(e) => aoMudar(e.target.value)} />
       <small className="nota-taxa-manual">{dica}</small>
@@ -145,12 +147,12 @@ import {
   contaDispositivoAtiva,
   contasDispositivo,
   decidirAcessoDispositivo,
-  desativarContaDispositivo,
+  encerrarDispositivoAtivo,
   estadoDispositivoAtivo,
   listarSolicitacoesDispositivo,
   reivindicarPrimeiroAdminDispositivo,
-  removerContaDispositivo,
   solicitarAcessoDispositivo,
+  tentarRevogacoesPendentes,
   type EstadoDispositivo,
   type SolicitacaoDispositivo,
 } from './lib/dispositivo';
@@ -172,6 +174,7 @@ import {
 } from './lib/auditoria';
 
 import { HORARIO_TURNO_TEXTO, proximaAberturaTurno, turnoFuncionarioAberto } from './lib/turno';
+import { rotuloBuildInfo } from './lib/buildInfo';
 import { primeiroErro, tentarCarregar } from './lib/carregamento';
 import { Configuracoes } from './HistoricoBuscaConfig';
 import { PainelCaixaFisico, SeletorDenominacoes } from './CaixaFisico';
@@ -183,7 +186,6 @@ import {
   atualizarLancamentoRemovendoDinheiro,
   carregarSaldoCaixaFisico,
   contagemVazia,
-  erroEstoqueGaveta,
   resumirContagem,
   salvarLancamentoDinheiro,
   totalCentavos,
@@ -235,7 +237,7 @@ function periodoDoModo(modo: Modo, data: string): { inicio: string; fim: string;
 function mensagemAuth(e: unknown): string {
   const m = e instanceof Error ? e.message : '';
   if (/invalid login/i.test(m)) return 'E-mail ou senha incorretos.';
-  if (/not confirmed/i.test(m)) return 'Sua conta ainda está aguardando a liberação do administrador. Tente entrar novamente em alguns minutos.';
+  if (/not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link que enviamos e depois aguarde a liberação do administrador.';
   if (/already registered|already exists/i.test(m)) return 'Este e-mail já tem conta. Use Entrar ou recupere a senha.';
   if (/password/i.test(m) && /least|short|weak/i.test(m)) return 'A senha precisa ter pelo menos 8 caracteres.';
   if (/rate limit|too many/i.test(m)) return 'Muitas tentativas. Aguarde alguns minutos e tente de novo.';
@@ -243,13 +245,18 @@ function mensagemAuth(e: unknown): string {
   return 'Não foi possível concluir. Tente novamente.';
 }
 
-/** Encerra as sessões locais (e-mail + aparelho ativo) e volta à tela inicial.
- *  Não apaga dados da loja nem revoga a aprovação do aparelho: ele continua
- *  conhecido neste navegador e pode entrar de novo pela tela inicial. */
-async function sairParaTelaInicial(bloquearAparelho = false) {
-  const ativo = contaDispositivoAtiva();
-  if (bloquearAparelho && ativo) removerContaDispositivo(ativo.id);
-  else desativarContaDispositivo();
+/** Sai/troca de usuário/bloqueia: revoga a aprovação do aparelho ATIVO no
+ *  servidor antes de limpar o segredo local e encerra a sessão de e-mail.
+ *  Outros aparelhos conhecidos neste navegador não são revogados. Se a rede
+ *  falhar, a revogação fica pendente (tentada ao reabrir) e o aviso abaixo
+ *  aparece na tela inicial — nunca fingimos que revogou. Para voltar neste
+ *  aparelho, é preciso solicitar aprovação de novo. */
+const TEXTO_CONFIRMAR_SAIDA_APARELHO = 'Sair revoga a aprovação deste aparelho no servidor. Para voltar, será preciso solicitar aprovação de novo. Continuar?';
+async function sairParaTelaInicial() {
+  const encerramento = await encerrarDispositivoAtivo();
+  if (encerramento.mensagem) {
+    try { window.sessionStorage.setItem('ion-eletric-aviso-saida', encerramento.mensagem); } catch { /* segue */ }
+  }
   try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* limpa mesmo assim */ }
   try {
     Object.keys(window.localStorage)
@@ -277,10 +284,17 @@ export default function App() {
   const [baseServidor, setBaseServidor] = useState<{ epoch: number; mono: number } | null>(null);
   const [, setRelogioTurno] = useState(0);
   useEffect(() => {
+    if (!supabaseConfigurado) return;
     let ativo = true;
     const buscar = async () => {
       const { data, error } = await supabase.rpc('agora_servidor');
-      if (!ativo || error || !data) return;
+      if (!ativo) return;
+      // Falha transitória na reconferência mantém a última hora oficial
+      // conhecida (ela continua avançando pelo relógio monotônico):
+      // zerar aqui jogava o funcionário para a tela "fora do horário"
+      // por um instante a cada oscilação de rede. Sem nenhuma leitura
+      // ainda, continua fechado por segurança.
+      if (error || !data) return;
       const epoch = Date.parse(String(data));
       if (Number.isFinite(epoch)) setBaseServidor({ epoch, mono: performance.now() });
     };
@@ -301,33 +315,117 @@ export default function App() {
     setToast({ texto, erro });
     toastTimer.current = window.setTimeout(() => setToast(null), 4500);
   }, []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  useEffect(() => {
+    try {
+      const aviso = window.sessionStorage.getItem('ion-eletric-aviso-saida');
+      if (aviso) {
+        window.sessionStorage.removeItem('ion-eletric-aviso-saida');
+        avisar(aviso, true);
+      }
+    } catch { /* navegador sem acesso ao storage */ }
+    void tentarRevogacoesPendentes().then(({ resolvidas, restantes }) => {
+      if (resolvidas > 0 && restantes === 0) avisar('Revogação pendente deste aparelho concluída no servidor.');
+    }).catch(() => undefined);
+    // Só na abertura: conclui revogação que a rede impediu na saída anterior.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const euRef = useRef<Eu | null>(null);
   const seqEu = useRef(0);
-  const recarregarEu = useCallback(async () => {
+  const cargaEu = useRef<Promise<void> | null>(null);
+  const recarregarEu = useCallback((forcar = false): Promise<void> => {
+    if (cargaEu.current && !forcar) return cargaEu.current;
     const seq = ++seqEu.current;
-    try {
-      const novo = await carregarEu();
-      if (seq !== seqEu.current) return;
-      euRef.current = novo;
-      setEu(novo);
-      setErroSessao(null);
-    } catch (e) {
-      if (seq !== seqEu.current) return;
-      if (!euRef.current) setEu(null);
-      setErroSessao(traduzirErro(e));
-    } finally {
-      if (seq === seqEu.current) setCarregandoSessao(false);
-    }
+    const tarefa = (async () => {
+      // A rechecagem roda a cada 10s. Uma falha transitória de rede não
+      // pode trocar a área logada pela tela de erro por um instante
+      // (glitch branco relatado em 2026-12-21): com sessão já aberta,
+      // tenta uma segunda vez antes de travar. Revogação de verdade
+      // continua travando, só ~1s depois. Sessão igual à anterior não
+      // gera objeto novo, para não re-renderizar o site inteiro à toa.
+      const aplicar = (novo: Eu | null) => {
+        const anterior = euRef.current;
+        const igual = anterior !== null && novo !== null
+          && anterior.id === novo.id && anterior.email === novo.email
+          && anterior.nome === novo.nome && anterior.papel === novo.papel
+          && anterior.existeAdmin === novo.existeAdmin
+          && anterior.tipoAcesso === novo.tipoAcesso
+          && anterior.sessaoExpiraEm === novo.sessaoExpiraEm
+          && anterior.nomeAlteradoEm === novo.nomeAlteradoEm
+          && anterior.statusDispositivo === novo.statusDispositivo
+          && anterior.adminMaximo === novo.adminMaximo;
+        euRef.current = novo;
+        if (!igual) setEu(novo);
+        setErroSessao(null);
+      };
+      try {
+        const novo = await carregarEu();
+        if (seq !== seqEu.current) return;
+        aplicar(novo);
+      } catch (e) {
+        if (seq !== seqEu.current) return;
+        if (euRef.current) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1200));
+          if (seq !== seqEu.current) return;
+          try {
+            const novo = await carregarEu();
+            if (seq !== seqEu.current) return;
+            aplicar(novo);
+            return;
+          } catch { /* segunda falha: trava abaixo */ }
+          if (seq !== seqEu.current) return;
+        }
+        if (!euRef.current) setEu(null);
+        setErroSessao(traduzirErro(e));
+      } finally {
+        if (seq === seqEu.current) { setCarregandoSessao(false); cargaEu.current = null; }
+      }
+    })();
+    cargaEu.current = tarefa;
+    return tarefa;
   }, []);
 
   useEffect(() => {
+    if (!supabaseConfigurado) return;
     void recarregarEu();
-    const { data } = supabase.auth.onAuthStateChange((evento) => {
+    let timer: number | undefined;
+    const { data } = supabase.auth.onAuthStateChange((evento, sessao) => {
       if (evento === 'PASSWORD_RECOVERY') setRecuperandoSenha(true);
-      if (evento === 'SIGNED_IN' || evento === 'SIGNED_OUT' || evento === 'USER_UPDATED') void recarregarEu();
+      if (evento === 'SIGNED_IN' || evento === 'SIGNED_OUT' || evento === 'USER_UPDATED') {
+        // Não manter a área de uma conta aberta durante a troca de identidade.
+        if (evento === 'SIGNED_OUT' || (sessao?.user.id && euRef.current?.id !== sessao.user.id)) {
+          ++seqEu.current;
+          cargaEu.current = null;
+          euRef.current = null;
+          setEu(null);
+          setCarregandoSessao(true);
+        }
+        // Fora da callback de Auth (evita reentrada enquanto a sessão está sendo atualizada).
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => void recarregarEu(true), 0);
+      }
     });
-    return () => data.subscription.unsubscribe();
+    const conferir = () => { if (document.visibilityState === 'visible') void recarregarEu(); };
+    const intervalo = window.setInterval(conferir, 10000);
+    const aoMudarConta = (ev: StorageEvent) => {
+      if (ev.key === 'ion-eletric-dispositivo-ativo' || ev.key === 'ion-eletric-dispositivos' || ev.key === null) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('storage', aoMudarConta);
+    window.addEventListener('focus', conferir);
+    document.addEventListener('visibilitychange', conferir);
+    return () => {
+      ++seqEu.current;
+      cargaEu.current = null;
+      data.subscription.unsubscribe();
+      window.clearTimeout(timer);
+      window.clearInterval(intervalo);
+      window.removeEventListener('storage', aoMudarConta);
+      window.removeEventListener('focus', conferir);
+      document.removeEventListener('visibilitychange', conferir);
+    };
   }, [recarregarEu]);
 
   if (!supabaseConfigurado) {
@@ -336,11 +434,12 @@ export default function App() {
   if (carregandoSessao) return <main className="centro"><div className="carregando" role="status">Carregando o caixa…</div></main>;
   if (recuperandoSenha) return <><RedefinirSenha avisar={avisar} concluir={() => { setRecuperandoSenha(false); window.history.replaceState({}, '', '/'); void recarregarEu(); }} /><Toast toast={toast} /></>;
   if (!eu) return <>{erroSessao && <div className="aviso erro" role="alert" style={{ margin: 16 }}>{erroSessao} <button onClick={() => void recarregarEu()}>Tentar de novo</button></div>}<Auth avisar={avisar} /><Toast toast={toast} /></>;
+  if (erroSessao) return <><main className="centro"><section className="cartao estreito"><MarcaLogo /><h1>Não foi possível verificar seu acesso</h1><p role="alert">{erroSessao}</p><p>Os dados do caixa ficam protegidos até a conexão ser restabelecida.</p><div className="acoes"><button className="botao primario" onClick={() => void recarregarEu()}>Tentar novamente</button><button className="botao secundario" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button></div></section></main><Toast toast={toast} /></>;
   if (!eu.papel) return <><Aguardando eu={eu} recarregar={recarregarEu} avisar={avisar} /><Toast toast={toast} /></>;
   if (eu.papel === 'funcionario' && (!agoraServidor || !turnoFuncionarioAberto(agoraServidor))) {
     return <><ForaDoHorario eu={eu} agoraServidor={agoraServidor} /><Toast toast={toast} /></>;
   }
-  return <><AreaLogada eu={eu} recarregarEu={recarregarEu} avisar={avisar} /><Toast toast={toast} /></>;
+  return <><AreaLogada key={`${eu.tipoAcesso}:${eu.id}:${eu.papel}:${eu.adminMaximo}`} eu={eu} recarregarEu={recarregarEu} avisar={avisar} /><Toast toast={toast} /></>;
 }
 
 function Toast({ toast }: { toast: { texto: string; erro?: boolean } | null }) {
@@ -368,6 +467,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
     if (!nome.trim()) return avisar('Informe seu nome.', true);
     setPendente(true); setAviso(null);
     try {
+      await encerrarDispositivoAtivo();
       await solicitarAcessoDispositivo(nome);
       try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* segue */ }
       // Recarrega para o cliente passar a enviar o segredo deste aparelho.
@@ -388,23 +488,24 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
     setPendente(true); setAviso(null);
     try {
       if (modo === 'criar') {
-        // Sem confirmação por link: a conta nasce aguardando a aprovação
-        // do administrador, que libera em Configurações → Contas com e-mail.
-        desativarContaDispositivo();
+        // Cadastro novo confirma o e-mail pelo link (prova de posse da caixa
+        // postal) e ainda aguarda a aprovação do administrador, que libera
+        // em Configurações → Contas com e-mail. Nada nasce confirmado.
+        await encerrarDispositivoAtivo();
         const { data, error } = await supabase.auth.signUp({
           email: emailLimpo,
           password: senha,
-          options: { data: { nome: nome.trim() } },
+          options: {
+            data: { nome: nome.trim() },
+            emailRedirectTo: `${window.location.origin}/`,
+          },
         });
         if (error) throw error;
         lembrarEmail(emailLimpo);
         if (!data.session) {
-          const login = await supabase.auth.signInWithPassword({ email: emailLimpo, password: senha });
-          if (login.error) {
-            setAviso('Conta criada. Agora é só aguardar o administrador aprovar seu acesso; depois, entre com seu e-mail e senha.');
-            setModo('entrar');
-            return;
-          }
+          setAviso('Conta criada. Confirme seu e-mail pelo link que enviamos (veja também o spam) e aguarde o administrador aprovar seu acesso; depois, entre com seu e-mail e senha.');
+          setModo('entrar');
+          return;
         }
         window.location.replace('/');
         return;
@@ -416,7 +517,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
         if (error) throw error;
         setAviso('Se este e-mail tiver conta, enviaremos um link para redefinir a senha.');
       } else {
-        desativarContaDispositivo();
+        await encerrarDispositivoAtivo();
         const { error } = await supabase.auth.signInWithPassword({ email: emailLimpo, password: senha });
         if (error) throw error;
         // Lembra só o e-mail neste aparelho (nunca a senha): da próxima vez
@@ -447,7 +548,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
           <div className="formulario" style={{ marginBottom: 18 }}>
             <p className="nota" style={{ margin: 0 }}>Aparelho já conhecido neste navegador:</p>
             {contas.map((c) => (
-              <button key={c.id} type="button" className="botao secundario grande" onClick={() => { void supabase.auth.signOut({ scope: 'local' }).catch(() => undefined).then(() => { ativarContaDispositivo(c.id); window.location.replace('/'); }); }}>
+              <button key={c.id} type="button" className="botao secundario grande" onClick={() => { void (async () => { const ativo = contaDispositivoAtiva(); if (ativo && ativo.id !== c.id) await encerrarDispositivoAtivo(); await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined); ativarContaDispositivo(c.id); window.location.replace('/'); })(); }}>
                 Entrar como {c.nome}
               </button>
             ))}
@@ -473,7 +574,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
             )}
             {modo !== 'recuperar' && <label>Senha<input type="password" autoComplete="current-password" value={senha} onChange={(e) => setSenha(e.target.value)} placeholder="Mínimo de 8 caracteres" autoFocus={mostrarBonequinho} /></label>}
             <button className="botao primario grande" disabled={pendente}>{pendente ? 'Aguarde…' : modo === 'recuperar' ? 'Enviar link de recuperação' : modo === 'criar' ? 'Criar conta e aguardar aprovação' : 'Entrar'}</button>
-            {modo === 'criar' && <p className="nota">Sem link de confirmação: depois de criar a conta, o administrador aprova seu acesso e você entra normalmente.</p>}
+            {modo === 'criar' && <p className="nota">Você confirma o e-mail pelo link que enviamos e depois o administrador aprova seu acesso.</p>}
             {mostrarBonequinho && (
               <button type="button" className="botao fantasma" onClick={trocarDeConta}>Usar outro e-mail</button>
             )}
@@ -486,9 +587,11 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
           {modo === 'entrar' && <button type="button" onClick={() => setModo('criar')}>Criar conta com e-mail</button>}
           {modo === 'criar' && <button type="button" onClick={() => setModo('entrar')}>Já tenho conta com e-mail</button>}
           {modo === 'entrar' && <button type="button" onClick={() => { setModo('recuperar'); if (emailLembrado && !email) setEmail(emailLembrado); }}>Esqueci minha senha</button>}
+          {modo === 'entrar' && <button type="button" onClick={() => { const alvo = (mostrarBonequinho ? emailLembrado : email).trim().toLowerCase(); if (!emailValido(alvo)) { avisar('Informe seu e-mail para reenviar a confirmação.', true); return; } void supabase.auth.resend({ type: 'signup', email: alvo, options: { emailRedirectTo: `${window.location.origin}/` } }).then(({ error }) => { if (error) avisar(mensagemAuth(error), true); else setAviso('Se este e-mail tiver cadastro aguardando confirmação, reenviamos o link.'); }); }}>Reenviar confirmação de e-mail</button>}
           {modo === 'recuperar' && <button type="button" onClick={() => setModo('entrar')}>Voltar para entrar</button>}
         </div>
         <p className="nota">Primeiro acesso da loja: se ainda não houver administrador, o chefe solicita neste aparelho e confirma a administração na tela seguinte.</p>
+        <p className="build-info">Versão {rotuloBuildInfo()}</p>
       </section>
     </main>
   );
@@ -505,9 +608,16 @@ function RedefinirSenha({ avisar, concluir }: { avisar: (t: string, erro?: boole
     if (senha !== confirmacao) return avisar('As senhas não conferem.', true);
     setPendente(true);
     const { error } = await supabase.auth.updateUser({ password: senha });
+    if (error) { setPendente(false); return avisar(mensagemAuth(error), true); }
+    // B4: trocar a senha derruba as sessões de e-mail em todos os
+    // aparelhos (logout global). Aparelho aprovado sem PIN não é
+    // afetado. Se o logout global falhar, a senha já mudou: avisa
+    // sem fingir que derrubou.
+    const { error: erroLogout } = await supabase.auth.signOut({ scope: 'global' });
     setPendente(false);
-    if (error) return avisar(mensagemAuth(error), true);
-    avisar('Senha redefinida.');
+    avisar(erroLogout
+      ? 'Senha redefinida, mas não foi possível encerrar as outras sessões agora. Saia manualmente nos outros aparelhos.'
+      : 'Senha redefinida. As sessões de e-mail foram encerradas em todos os aparelhos; entre de novo com a nova senha.');
     concluir();
   }
   return <main className="auth-fundo"><section className="auth-cartao"><MarcaLogo /><h1>Nova senha</h1><p className="subtitulo">Defina uma nova senha para entrar no Ion Eletric.</p><form className="formulario" onSubmit={enviar}><label>Nova senha<input type="password" autoComplete="new-password" maxLength={72} value={senha} onChange={(e) => setSenha(e.target.value)} /></label><label>Confirmar senha<input type="password" autoComplete="new-password" maxLength={72} value={confirmacao} onChange={(e) => setConfirmacao(e.target.value)} /></label><button className="botao primario grande" disabled={pendente}>{pendente ? 'Salvando…' : 'Salvar nova senha'}</button></form><div className="auth-links"><button type="button" onClick={() => void sairParaTelaInicial()}>Voltar para entrar</button></div></section></main>;
@@ -534,8 +644,8 @@ function ForaDoHorario({ eu, agoraServidor }: { eu: Eu; agoraServidor: Date | nu
           {' '}O administrador pode acessar a qualquer hora.
         </p>
         <div className="auth-links">
-          <button type="button" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button>
-          <button type="button" onClick={() => void sairParaTelaInicial()}>Sair</button>
+          <button type="button" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm(TEXTO_CONFIRMAR_SAIDA_APARELHO)) void sairParaTelaInicial(); }}>Trocar de usuário</button>
+          <button type="button" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm(TEXTO_CONFIRMAR_SAIDA_APARELHO)) void sairParaTelaInicial(); }}>Sair</button>
         </div>
       </section>
     </main>
@@ -551,7 +661,7 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
   }, [eu.tipoAcesso]);
   useEffect(() => {
     void carregarEstado();
-    const id = window.setInterval(() => { void recarregar(); void carregarEstado(); }, 10000);
+    const id = window.setInterval(() => { if (document.visibilityState === 'visible') void carregarEstado(); }, 10000);
     return () => window.clearInterval(id);
   }, [carregarEstado, recarregar]);
   async function virarAdmin() {
@@ -580,7 +690,7 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
   const autorizacaoVencida = statusAparelho === 'expirado' && Boolean(estado?.sessaoExpiraEm ?? eu.sessaoExpiraEm);
   // Aparelho revogado/recusado: tela travada, só Sair ou Trocar de usuário.
   // Conta de e-mail sem papel está aguardando a aprovação do administrador
-  // (sem link de confirmação); também não vê nada do caixa até ser liberada.
+  // (após confirmar o e-mail); também não vê nada do caixa até ser liberada.
   const bloqueado = eu.existeAdmin && eu.tipoAcesso === 'dispositivo'
     && (statusAparelho === 'revogado' || statusAparelho === 'recusado');
   if (bloqueado) {
@@ -592,7 +702,7 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
         <p>Seu acesso ao caixa foi revogado pelo administrador. Você não pode ver nem alterar lançamentos, relatórios ou configurações. Fale com o administrador se isso foi um engano.</p>
         <div className="acoes">
           <button className="botao secundario" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button>
-          <button className="botao primario" onClick={() => void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo')}>Sair</button>
+          <button className="botao primario" onClick={() => void sairParaTelaInicial()}>Sair</button>
         </div>
       </section></main>
     );
@@ -604,15 +714,15 @@ function Aguardando({ eu, recarregar, avisar }: { eu: Eu; recarregar: () => Prom
       {autorizacaoVencida ? <><h1>Autorização vencida</h1><p>O acesso sem PIN deste aparelho vale por 1 mês e venceu{estado?.sessaoExpiraEm ? <> em <strong>{formatarDataHora(estado.sessaoExpiraEm)}</strong></> : ''}. Solicite de novo abaixo e peça ao administrador para aprovar outra vez.</p><button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar nova autorização'}</button></>
       : recusado ? <><h1>Acesso não liberado</h1><p>Esta solicitação foi {statusAparelho === 'expirado' ? 'expirada' : statusAparelho}. Fale com o administrador ou solicite novamente neste aparelho.</p>{statusAparelho === 'expirado' && <button className="botao primario grande" disabled={pendente} onClick={() => void solicitarNovamente()}>{pendente ? 'Aguarde…' : 'Solicitar novamente'}</button>}</>
       : !eu.existeAdmin ? <><h1>Configuração inicial</h1><p>Esta loja ainda não tem administrador. O chefe deve confirmar abaixo para assumir a administração. Depois disso, novos aparelhos dependerão da aprovação dele.</p><button className="botao primario" disabled={pendente} onClick={() => void virarAdmin()}>{pendente ? 'Aguarde…' : 'Sou o chefe — tornar-me administrador'}</button></>
-      : eu.tipoAcesso === 'email' ? <><h1>Aguardando aprovação</h1><p>Sua conta foi criada e está aguardando o administrador aprovar seu acesso em <strong>Configurações → Contas com e-mail</strong>. Não precisa confirmar nenhum link. Esta tela atualiza sozinha quando ele aprovar.</p></>
+      : eu.tipoAcesso === 'email' ? <><h1>Aguardando aprovação</h1><p>Seu e-mail está confirmado e sua conta está aguardando o administrador aprovar seu acesso em <strong>Configurações → Contas com e-mail</strong>. Esta tela atualiza sozinha quando ele aprovar.</p></>
       : <><h1>Aguardando aprovação</h1><p>Peça ao administrador para aprovar este aparelho em <strong>Configurações → Solicitações de acesso</strong>. A aprovação vale por 1 mês. Esta tela atualiza sozinha.</p>
         {estado?.codigoConferencia && <p className="aviso sucesso">Código de conferência deste aparelho: <strong>{estado.codigoConferencia}</strong><br /><small>Mostre ao chefe para ele confirmar que está aprovando a pessoa certa.</small></p>}
         {estado?.expiraEm && <p className="nota">Solicitação válida até {formatarDataHora(estado.expiraEm)}.</p>}</>}
       <div className="acoes">
         <button className="botao secundario" onClick={() => { void recarregar(); void carregarEstado(); }}>Verificar novamente</button>
         {eu.tipoAcesso === 'dispositivo' ? <>
-          <button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button>
-          <button className="botao fantasma" onClick={() => { if (window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(true); }}>Sair</button>
+          <button className="botao fantasma" onClick={() => { if (window.confirm(TEXTO_CONFIRMAR_SAIDA_APARELHO)) void sairParaTelaInicial(); }}>Trocar usuário</button>
+          <button className="botao fantasma" onClick={() => { if (window.confirm(TEXTO_CONFIRMAR_SAIDA_APARELHO)) void sairParaTelaInicial(); }}>Sair</button>
         </> : <><button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Trocar de usuário</button><button className="botao fantasma" onClick={() => void sairParaTelaInicial()}>Sair</button></>}
       </div>
     </section></main>
@@ -665,6 +775,13 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   const [boletosAtrasados, setBoletosAtrasados] = useState(0);
   const seqCarga = useRef(0);
   const periodo = useMemo(() => periodoDoModo(modo, data), [modo, data]);
+  const chavePeriodo = `${modo}:${periodo.inicio}:${periodo.fim}`;
+  const [periodoCarregado, setPeriodoCarregado] = useState<string | null>(null);
+  const [fechamentosProntos, setFechamentosProntos] = useState(false);
+  const [anterioresProntos, setAnterioresProntos] = useState(false);
+  const [metasProntas, setMetasProntas] = useState(false);
+  const periodoPronto = periodoCarregado === chavePeriodo;
+  const resumoPronto = periodoPronto && (modo === 'dia' || anterioresProntos);
   const ano = partesData(data).ano;
   const mes = partesData(data).mes;
 
@@ -689,26 +806,40 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
     // Essencial: totais e lançamentos do dia. Secundário: fechamentos,
     // metas e valores anteriores — falha neles não derruba o Caixa
     // (foi o que aconteceu em 2026-12-17 com aparelho aprovado).
+    const buscarFechamentos = async () => {
+      if (modo !== 'dia') return listarFechamentos(periodo.inicio, periodo.fim);
+      const hoje = hojeBahia();
+      const semana = diasSemanaAtual(hoje);
+      // A faixa dos dias da semana precisa saber quais dias estão fechados,
+      // mesmo quando o usuário está consultando apenas um dia.
+      if (periodo.inicio >= semana[0] && periodo.inicio <= hoje) return listarFechamentos(semana[0], hoje);
+      const [dia, atual] = await Promise.all([listarFechamentos(periodo.inicio, periodo.fim), listarFechamentos(semana[0], hoje)]);
+      return [...dia, ...atual];
+    };
     const [resumoTotal, resumoGrupo, fechs, mets, anteriores, dia] = await Promise.all([
       tentarCarregar(resumo(filtros, 'total')),
       tentarCarregar(modo === 'dia' ? Promise.resolve([]) : resumo(filtros, modo === 'mes' ? 'dia' : 'mes')),
-      tentarCarregar(listarFechamentos(periodo.inicio, periodo.fim)),
+      tentarCarregar(buscarFechamentos()),
       tentarCarregar(listarMetas(ano)),
       tentarCarregar(listarVendasAnteriores(ano)),
       tentarCarregar(modo === 'dia' ? buscarLancamentos(filtros, 1, 1000) : Promise.resolve({ linhas: [] as Lancamento[], total: 0 })),
     ]);
     if (seq !== seqCarga.current) return null;
-    const erroEssencial = primeiroErro(resumoTotal, dia);
+    const erroEssencial = primeiroErro(resumoTotal, dia, resumoGrupo);
     if (erroEssencial) throw erroEssencial;
     if (resumoTotal.valor) setTotais(somar(resumoTotal.valor));
     if (resumoGrupo.valor) setPorPeriodo(agruparPorPeriodo(resumoGrupo.valor));
-    if (fechs.valor) setFechamentos(fechs.valor);
-    if (mets.valor) setMetas(mets.valor);
-    if (anteriores.valor) setVendasAnteriores(anteriores.valor);
+    setFechamentos(fechs.valor ?? []);
+    setFechamentosProntos(!fechs.erro);
+    setAnterioresProntos(!anteriores.erro);
+    setMetas(mets.valor ?? []);
+    setMetasProntas(!mets.erro);
+    setVendasAnteriores(anteriores.valor ?? []);
     if (dia.valor) { setLinhasDia(dia.valor.linhas); setTotalDia(dia.valor.total); }
+    setPeriodoCarregado(chavePeriodo);
     setAtualizadoEm(new Date());
     return primeiroErro(resumoGrupo, fechs, mets, anteriores);
-  }, [ano, modo, periodo.fim, periodo.inicio]);
+  }, [ano, modo, periodo.fim, periodo.inicio, chavePeriodo]);
 
   const recarregarTudo = useCallback(async (mostrarCarga = false, silencioso = false) => {
     // Trocar Dia/Mês/Ano não desmonta a lista: os dados anteriores ficam
@@ -726,7 +857,15 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
         if (aviso) setErro(`Parte das informações não carregou: ${traduzirErro(aviso)}`);
       }
     }
-    catch (e) { if (seq === seqCarga.current) setErro(traduzirErro(e)); }
+    catch (e) {
+      if (seq === seqCarga.current) {
+        // Falha transitória em recarga silenciosa (polling/realtime) não
+        // apaga o período que já está na tela: mantém dados e mostra o
+        // aviso. Só volta ao esqueleto se nada carregou ainda.
+        if (!jaCarregouRef.current) setPeriodoCarregado(null);
+        setErro(traduzirErro(e));
+      }
+    }
     finally { if (seq === seqCarga.current) { setCarregando(false); setAtualizando(false); } }
   }, [carregarCadastros, carregarPeriodo]);
 
@@ -783,24 +922,17 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
     // anti-bot/rate limit no host atual) sem deixar a tela velha.
     const intervalo = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
-      void recarregarTudo(false, true); void recarregarEu();
+      void recarregarTudo(false, true);
     }, 45000);
-    // Revogação precisa derrubar a tela rápido: confere o papel a cada 10s.
-    // Ao perder o papel, a área logada desmonta e os dados somem da tela.
-    const intervaloPapel = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      void recarregarEu();
-    }, 10000);
-    const aoFocar = () => { void recarregarEu(); };
-    const aoVoltar = () => { if (document.visibilityState === 'visible') { void recarregarTudo(false, true); void recarregarEu(); } };
-    window.addEventListener('focus', aoFocar);
+    const aoVoltar = () => { if (document.visibilityState === 'visible') void recarregarTudo(false, true); };
     document.addEventListener('visibilitychange', aoVoltar);
-    return () => { window.clearTimeout(timer); window.clearInterval(intervalo); window.clearInterval(intervaloPapel); window.removeEventListener('focus', aoFocar); document.removeEventListener('visibilitychange', aoVoltar); void supabase.removeChannel(canal); };
-  }, [recarregarEu, recarregarTudo]);
+    return () => { window.clearTimeout(timer); window.clearInterval(intervalo); document.removeEventListener('visibilitychange', aoVoltar); void supabase.removeChannel(canal); };
+  }, [recarregarTudo]);
 
   const hoje = hojeBahia();
   const noLimiteFuturo = modo === 'dia' ? data >= hoje : modo === 'mes' ? data.slice(0, 7) >= hoje.slice(0, 7) : ano >= partesData(hoje).ano;
   function definirData(nova: string) {
+    if (!dataValida(nova) || partesData(nova).ano < 2000) { avisar('Informe uma data válida a partir de 2000.', true); return; }
     if (dataFutura(nova, hoje)) {
       avisar('Dia futuro ainda não pode ser aberto para lançamento. Espere o dia chegar.', true);
       return;
@@ -820,7 +952,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
       : 0;
 
   async function exportarPeriodo() {
-    if (exportando) return;
+    if (exportando || !resumoPronto) return;
     setExportando(true);
     try {
       const linhas = await exportarLancamentos({ inicio: periodo.inicio, fim: periodo.fim });
@@ -834,12 +966,13 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   }
 
   async function copiarResumo() {
+    if (!resumoPronto) return;
     const texto = resumoTexto(`Ion Eletric · Caixa da Loja — ${periodo.titulo}`, totais, atualizadoEm ? `Atualizado em ${formatarDataHora(atualizadoEm.toISOString())}` : undefined, valoresAnterioresAtual);
     try { await navigator.clipboard.writeText(texto); avisar('Resumo copiado.'); }
     catch { avisar('Não foi possível copiar automaticamente.', true); }
   }
 
-  const fechamentoDia = fechamentos.find((f) => f.data === data);
+  const fechamentoDia = periodoPronto ? fechamentos.find((f) => f.data === data) : undefined;
   const metaAtual = metas.find((m) => m.mes === (modo === 'ano' ? 0 : mes));
 
   return (
@@ -862,7 +995,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
               </button>
             )}
           </Carrossel>
-          <div className="usuario"><span><strong>{eu.nome}</strong><small>{eu.adminMaximo ? 'Administrador máximo' : rotuloPapel(eu.papel)}</small></span><button className="botao secundario pequeno" onClick={() => void sairParaTelaInicial()}>Trocar usuário</button><button className="botao primario pequeno" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm('Sair e bloquear este aparelho? Para voltar, será preciso solicitar aprovação de novo.')) void sairParaTelaInicial(eu.tipoAcesso === 'dispositivo'); }}>Sair</button></div>
+          <div className="usuario"><span><strong>{eu.nome}</strong><small>{eu.adminMaximo ? 'Administrador máximo' : rotuloPapel(eu.papel)}</small></span><button className="botao secundario pequeno" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm(TEXTO_CONFIRMAR_SAIDA_APARELHO)) void sairParaTelaInicial(); }}>Trocar usuário</button><button className="botao primario pequeno" onClick={() => { if (eu.tipoAcesso !== 'dispositivo' || window.confirm(TEXTO_CONFIRMAR_SAIDA_APARELHO)) void sairParaTelaInicial(); }}>Sair</button></div>
         </div>
       </header>
 
@@ -879,9 +1012,9 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
             </div>
           ) : null;
         })()}
-        {visitadas.has('materiais') && <div className="tela" hidden={tela !== 'materiais'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando materiais" />}><Materiais key={`materiais-${ativacoes.materiais ?? 0}`} avisar={avisar} /></Suspense></div>}
-        {visitadas.has('relatorios') && <div className="tela" hidden={tela !== 'relatorios'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando relatórios" />}><Relatorios key={`relatorios-${ativacoes.relatorios ?? 0}`} categorias={categorias} pessoas={pessoas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} avisar={avisar} recarregar={() => recarregarTudo(false)} /></Suspense></div>}
-        {eu.papel === 'admin' && visitadas.has('financeiro') && <div className="tela" hidden={tela !== 'financeiro'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando financeiro" />}><Financeiro key={`financeiro-${ativacoes.financeiro ?? 0}`} eu={eu} hoje={hojeBahia()} avisar={avisar} /></Suspense></div>}
+        {visitadas.has('materiais') && <div className="tela" hidden={tela !== 'materiais'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando materiais" />}><Materiais key={`materiais-${ativacoes.materiais ?? 0}`} ativo={tela === 'materiais'} avisar={avisar} /></Suspense></div>}
+        {eu.papel === 'admin' && visitadas.has('relatorios') && <div className="tela" hidden={tela !== 'relatorios'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando relatórios" />}><Relatorios key={`relatorios-${ativacoes.relatorios ?? 0}`} categorias={categorias} pessoas={pessoas} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} avisar={avisar} recarregar={() => recarregarTudo(false)} /></Suspense></div>}
+        {eu.papel === 'admin' && visitadas.has('financeiro') && <div className="tela" hidden={tela !== 'financeiro'}><Suspense fallback={<div className="esqueleto-bloco esqueleto-tela" role="status" aria-label="Carregando financeiro" />}><Financeiro key={`financeiro-${ativacoes.financeiro ?? 0}`} ativo={tela === 'financeiro'} eu={eu} hoje={hojeBahia()} avisar={avisar} /></Suspense></div>}
         {visitadas.has('configuracoes') && <div className="tela" hidden={tela !== 'configuracoes'}><Configuracoes key={`configuracoes-${ativacoes.configuracoes ?? 0}`} eu={eu} categorias={categorias} pessoas={pessoas} metas={metas} vendasAnteriores={vendasAnteriores} ano={ano} mes={mes} avisar={avisar} recarregar={() => recarregarTudo(false)} recarregarEu={recarregarEu} /></div>}
         {eu.adminMaximo && visitadas.has('administrador') && <div className="tela" hidden={tela !== 'administrador'}><AreaAdministrador key={`administrador-${ativacoes.administrador ?? 0}`} avisar={avisar} abrirRelatorios={() => trocarTela('relatorios')} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} /></div>}
         <div className="tela" hidden={tela !== 'caixa'}>
@@ -903,7 +1036,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
               <div>
                 <p className="sobretitulo">Visão {modo === 'dia' ? 'do dia' : modo === 'mes' ? 'do mês' : 'do ano'}</p>
                 <h1><span key={periodo.titulo} className="titulo-troca">{periodo.titulo}</span></h1>
-                <p className={`atualizado${atualizando ? ' atualizando' : ''}`}>{atualizadoEm ? `Atualizado às ${formatarHora(atualizadoEm.toISOString())} · horário da Bahia` : 'Atualizando…'}</p>
+                <p className={`atualizado${atualizando ? ' atualizando' : ''}`}>{periodoPronto && atualizadoEm ? `Atualizado às ${formatarHora(atualizadoEm.toISOString())} · horário da Bahia` : 'Atualizando…'}</p>
               </div>
               <div className="controles-periodo">
                 <div className="segmentado" aria-label="Período">
@@ -918,20 +1051,20 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
               </div>
             </section>
 
-            {modo === 'dia' && <><SemanaAtual data={data} eu={eu} fechamentos={fechamentos} abrirDia={setData} /><NovoLancamento euId={eu.id} data={data} categorias={categorias.filter((c) => c.ativa)} bloqueado={(Boolean(fechamentoDia) && eu.papel !== 'admin') || !podeLancarNaData(data, eu.papel)} fechado={Boolean(fechamentoDia)} futuro={dataFutura(data)} foraDaSemana={!podeLancarNaData(data, eu.papel)} avisar={avisar} recarregar={() => recarregarTudo(false)} /></>}
-            <PainelTotais totais={totais} atualizando={atualizando} />
-            {modo !== 'dia' && eu.papel === 'admin' && <CartaoMeta titulo={modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual?.valor} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
+            {modo === 'dia' && <><SemanaAtual data={data} eu={eu} fechamentos={fechamentos} abrirDia={setData} /><NovoLancamento euId={eu.id} data={data} categorias={categorias.filter((c) => c.ativa)} aguardandoDados={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin')} bloqueado={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin') || (Boolean(fechamentoDia) && eu.papel !== 'admin') || !podeLancarNaData(data, eu.papel)} fechado={Boolean(fechamentoDia)} futuro={dataFutura(data)} foraDaSemana={!podeLancarNaData(data, eu.papel)} avisar={avisar} recarregar={() => recarregarTudo(false)} /></>}
+            {periodoPronto ? <PainelTotais totais={totais} atualizando={atualizando} /> : erro ? <p className="aviso alerta" role="status">Totais indisponíveis para este período. Tente atualizar.</p> : <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Aguardando dados do período" />}
+            {resumoPronto && metasProntas && modo !== 'dia' && eu.papel === 'admin' && <CartaoMeta titulo={modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual?.valor} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
 
             <section className="barra-acoes cartao">
               <div><strong>Resumo e backup</strong><span>Exporte para Excel/CSV e guarde no SharePoint.</span></div>
               <div className="acoes">
-                <button className="botao secundario" onClick={() => void copiarResumo()}>Copiar resumo</button>
-                {eu.papel === 'admin' && <button className="botao secundario" disabled={exportando} onClick={() => void exportarPeriodo()}>{exportando ? 'Exportando…' : 'Exportar planilha'}</button>}
-                {modo === 'dia' && eu.papel === 'admin' && <FechamentoDia euId={eu.id} data={data} fechamento={fechamentoDia} totais={totais} titulo={periodo.titulo} avisar={avisar} recarregar={() => recarregarTudo(false)} />}
+                <button className="botao secundario" disabled={!resumoPronto} onClick={() => void copiarResumo()}>Copiar resumo</button>
+                {eu.papel === 'admin' && <button className="botao secundario" disabled={exportando || !resumoPronto} onClick={() => void exportarPeriodo()}>{exportando ? 'Exportando…' : 'Exportar planilha'}</button>}
+                {periodoPronto && fechamentosProntos && modo === 'dia' && eu.papel === 'admin' && <FechamentoDia euId={eu.id} data={data} fechamento={fechamentoDia} totais={totais} titulo={periodo.titulo} avisar={avisar} recarregar={() => recarregarTudo(false)} />}
               </div>
             </section>
 
-            {carregando ? <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Carregando lançamentos" /> : (
+            {carregando || !periodoPronto ? (erro ? <p className="nota">Os lançamentos serão exibidos após a confirmação do período.</p> : <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Carregando lançamentos" />) : (
             <div key={`${modo}-${data}`} className={`troca-conteudo${atualizando ? ' conteudo-atualizando' : ''}`} aria-busy={atualizando}>
             {modo === 'dia' ? (
               <>{totalDia > linhasDia.length && <p className="aviso" role="status">Mostrando {linhasDia.length} de {totalDia} lançamentos deste dia. Use Relatórios → Busca para ver todos; os totais acima já consideram todos.</p>}<ListaLancamentos linhas={linhasDia} nomeCategoria={nomeCategoria} nomePessoa={nomePessoa} eu={eu} diasFechados={new Set(fechamentoDia ? [data] : [])} categorias={categorias} avisar={avisar} recarregar={() => recarregarTudo(false)} vazio="Nenhum lançamento neste dia. Use a linha de lançamento acima para registrar o primeiro." /></>
@@ -947,7 +1080,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
           </div>
         </div>
       </main>
-      <footer><img className="footer-logo" src="/ion-electric-logo.webp" alt="Íon Electric" width={780} height={218} loading="lazy" decoding="async" /><span>Dados salvos em banco na nuvem · Exportação CSV para backup no SharePoint/Excel</span></footer>
+      <footer><img className="footer-logo" src="/ion-electric-logo.webp" alt="Íon Electric" width={780} height={218} loading="lazy" decoding="async" /><span>Dados salvos em banco na nuvem · Exportação CSV para backup no SharePoint/Excel</span><small className="build-info">Versão {rotuloBuildInfo()}</small></footer>
     </div>
   );
 }
@@ -1148,7 +1281,7 @@ function VisualizadorComprovante({ lancamento, nomePessoa, fechar, avisar }: {
   );
 }
 
-function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, foraDaSemana, avisar, recarregar }: { euId: string; data: string; categorias: Categoria[]; bloqueado: boolean; fechado: boolean; futuro?: boolean; foraDaSemana?: boolean; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void> }) {
+function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fechado, futuro, foraDaSemana, avisar, recarregar }: { euId: string; data: string; categorias: Categoria[]; bloqueado: boolean; aguardandoDados?: boolean; fechado: boolean; futuro?: boolean; foraDaSemana?: boolean; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void> }) {
   const [tipo, setTipo] = useState<Tipo>('entrada');
   const [valor, setValor] = useState('');
   const [forma, setForma] = useState<Forma>('pix');
@@ -1159,6 +1292,7 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
   const [taxaManual, setTaxaManual] = useState('');
   const bandeirasOpcoes = useBandeiras();
   const [salvando, setSalvando] = useState(false);
+  const salvandoRef = useRef(false);
   const [arquivoComprovante, setArquivoComprovante] = useState<ArquivoComprovante | null>(null);
   const [pendenteEnvio, setPendenteEnvio] = useState<{ lancamentoId: string; arquivo: ArquivoComprovante; valor: number } | null>(null);
   const [entrouDinheiro, setEntrouDinheiro] = useState<Contagem>(contagemVazia());
@@ -1178,19 +1312,29 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
 
   useEffect(() => { if (window.matchMedia('(pointer: fine)').matches) valorRef.current?.focus(); }, [data]);
 
-  // Saldo da gaveta para avisar antes de retirar/trocar além do que há.
+  // Atualiza a contagem da gaveta quando outro aparelho movimenta dinheiro;
+  // a transação no banco continua sendo a autoridade final.
   useEffect(() => {
-    if (forma !== 'dinheiro') return;
+    if (forma !== 'dinheiro') { setSaldoGaveta(null); return; }
     let ativo = true;
-    carregarSaldoCaixaFisico()
-      .then((saldo) => { if (ativo) setSaldoGaveta(saldo); })
-      .catch(() => { if (ativo) setSaldoGaveta(null); });
-    return () => { ativo = false; };
-  }, [forma]);
+    let seq = 0;
+    const atualizar = async () => {
+      const pedido = ++seq;
+      try {
+        const saldo = await carregarSaldoCaixaFisico();
+        if (ativo && pedido === seq) setSaldoGaveta(saldo);
+      } catch { if (ativo && pedido === seq) setSaldoGaveta(null); }
+    };
+    void atualizar();
+    const canal = supabase.channel(`gaveta-lancamento-${Math.random().toString(36).slice(2)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'caixa_fisico_movimentos' }, atualizar).subscribe();
+    const intervalo = window.setInterval(() => { if (document.visibilityState === 'visible') void atualizar(); }, 15000);
+    return () => { ativo = false; window.clearInterval(intervalo); void supabase.removeChannel(canal); };
+  }, [forma, data]);
 
   async function enviar(e: FormEvent) {
     e.preventDefault();
-    if (salvando || bloqueado) return;
+    if (salvandoRef.current || salvando || bloqueado) return;
     const numero = parseValor(valor);
     const qtdParcelas = forma === 'credito' ? Number(parcelas) : null;
     const erro = validarLancamento({ tipo, forma, valor: numero, parcelas: qtdParcelas, descricao });
@@ -1214,12 +1358,12 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
       } else if (saiuCentavos !== valorCentavos) {
         return avisar(`Informe exatamente quais notas/moedas saíram: selecionado ${formatarBRL(saiuCentavos / 100)} para uma saída de ${formatarBRL(numero ?? 0)}.`, true);
       }
-      if (saldoGaveta) {
-        const erroEstoque = erroEstoqueGaveta(saldoGaveta.contagem, tipo === 'entrada' ? entrouDinheiro : {}, saiuDinheiro);
-        if (erroEstoque) return avisar(erroEstoque, true);
-      }
     }
+    salvandoRef.current = true;
     setSalvando(true);
+    // A gaveta é conferida pelo banco, na mesma transação. Não bloquear
+    // uma tentativa por contagem local que pode ter mudado em outro aparelho
+    // (nem impedir a confirmação de uma venda já salva após perder a resposta).
     let lancamentoId: string | null = null;
     let error: unknown = null;
     try {
@@ -1232,21 +1376,42 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
           saiu: saiuDinheiro,
         });
       } else {
-      const resultado = await supabase.from('lancamentos').insert({
-        client_id: clientIdRef.current,
-        data, tipo, valor: numero, forma,
-        parcelas: forma === 'credito' ? qtdParcelas : null,
-        bandeira: vendaCartao ? bandeira : null,
-        taxa_manual: desconto !== null,
-        taxa_desconto_valor: desconto,
-        descricao: descricao.trim(), categoria_id: categoriaId, criado_por: euId,
-      }).select('id').single();
-      error = resultado.error;
-      lancamentoId = (resultado.data as { id?: string } | null)?.id ?? null;
+        const campos = {
+          client_id: clientIdRef.current,
+          data, tipo, valor: numero, forma,
+          parcelas: forma === 'credito' ? qtdParcelas : null,
+          bandeira: vendaCartao ? bandeira : null,
+          taxa_manual: desconto !== null,
+          taxa_desconto_valor: desconto,
+          descricao: descricao.trim(), categoria_id: categoriaId, criado_por: euId,
+        };
+        const resultado = await supabase.from('lancamentos').insert(campos).select('id').single();
+        error = resultado.error;
+        lancamentoId = (resultado.data as { id?: string } | null)?.id ?? null;
+        if (error || !lancamentoId) {
+          // Se a escrita completou e a resposta se perdeu, consultar a
+          // chave idempotente confirma o original, sem inserir outra venda.
+          try {
+            const anterior = await supabase.from('lancamentos')
+              .select('id,data,tipo,valor,forma,parcelas,bandeira,taxa_manual,taxa_desconto_valor,descricao,categoria_id,criado_por')
+              .eq('client_id', campos.client_id).eq('criado_por', euId).maybeSingle();
+            if (!anterior.error && anterior.data) {
+              const l = anterior.data;
+              const iguais = l.data === campos.data && l.tipo === campos.tipo
+                && Number(l.valor) === campos.valor && l.forma === campos.forma
+                && (l.parcelas ?? null) === campos.parcelas && (l.bandeira ?? null) === campos.bandeira
+                && Boolean(l.taxa_manual) === campos.taxa_manual
+                && (l.taxa_desconto_valor == null ? null : Number(l.taxa_desconto_valor)) === campos.taxa_desconto_valor
+                && l.descricao === campos.descricao && l.categoria_id === campos.categoria_id;
+              if (iguais) { lancamentoId = String(l.id); error = null; }
+              else error = new Error('Este lançamento já foi registrado com dados diferentes. Confira o histórico antes de criar outro.');
+            }
+          } catch { /* mantém a falha original; não confirma uma venda incerta */ }
+        }
       }
     } catch (e) { error = e; }
     if (error || !lancamentoId) {
-      setSalvando(false);
+      salvandoRef.current = false; setSalvando(false);
       return avisar(error ? traduzirErro(error) : 'Não foi possível confirmar o lançamento salvo.', true);
     }
 
@@ -1268,6 +1433,10 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
     } else {
       avisar(`${rotuloTipo(tipo)} de ${formatarBRL(numero ?? 0)} registrada.`);
     }
+    if (forma === 'dinheiro') {
+      try { setSaldoGaveta(await carregarSaldoCaixaFisico()); } catch { setSaldoGaveta(null); }
+    }
+    salvandoRef.current = false;
     setSalvando(false);
     await recarregar();
     valorRef.current?.focus();
@@ -1297,12 +1466,12 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
           <button type="button" className={tipo === 'saida' ? 'ativo saida' : ''} onClick={() => { categoriaManualRef.current = false; setTipo('saida'); }} aria-pressed={tipo === 'saida'}>Saída</button>
         </div>
         <label className="campo-valor"><span>Valor</span><input ref={valorRef} inputMode="decimal" autoComplete="off" placeholder="0,00" value={valor} disabled={bloqueado} onChange={(e) => setValor(e.target.value)} /></label>
-        <label><span>Forma</span><select value={forma} disabled={bloqueado} onChange={(e) => setForma(e.target.value as Forma)}>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
+        <label className="campo-forma"><span>Forma</span><select value={forma} disabled={bloqueado} onChange={(e) => setForma(e.target.value as Forma)}>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
         {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <label className="campo-bandeira"><span>Bandeira</span><select value={bandeira} disabled={bloqueado} onChange={(e) => setBandeira(e.target.value as Bandeira | '')}><option value="">Escolha…</option>{bandeirasOpcoes.map((b) => <option key={b.valor} value={b.valor}>{b.rotulo}</option>)}</select></label>}
         {forma === 'credito' && <label className="campo-parcelas"><span>Parcelas</span><input type="number" min="1" max="24" value={parcelas} disabled={bloqueado} onChange={(e) => setParcelas(e.target.value)} /></label>}
-        {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <CampoTaxaManual valorVenda={parseValor(valor)} texto={taxaManual} aoMudar={setTaxaManual} disabled={bloqueado} />}
         <label className="campo-descricao"><span>Descrição</span><input maxLength={200} placeholder="Ex.: venda balcão, fornecedor…" value={descricao} disabled={bloqueado} onChange={(e) => setDescricao(e.target.value)} /></label>
-        <label><span>Categoria</span><select value={categoriaId} disabled={bloqueado} onChange={(e) => { categoriaManualRef.current = true; setCategoriaId(e.target.value); }}>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
+        <label className="campo-categoria"><span>Categoria</span><select value={categoriaId} disabled={bloqueado} onChange={(e) => { categoriaManualRef.current = true; setCategoriaId(e.target.value); }}>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
+        {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <CampoTaxaManual valorVenda={parseValor(valor)} texto={taxaManual} aoMudar={setTaxaManual} disabled={bloqueado} />}
         <button className="botao primario ok" disabled={salvando || bloqueado}>{salvando ? '…' : 'OK'}</button>
       </form>
       {tipo === 'saida' && (
@@ -1375,7 +1544,7 @@ function NovoLancamento({ euId, data, categorias, bloqueado, fechado, futuro, fo
           )}
         </div>
       )}
-      {bloqueado && <p className="nota">{futuro ? 'Dia futuro: o lançamento libera quando o dia chegar.' : foraDaSemana ? 'Funcionário só pode lançar do sábado da semana atual até hoje.' : 'Este dia está fechado. Só o administrador pode lançar ou alterar.'}</p>}
+      {bloqueado && <p className="nota">{aguardandoDados ? 'Aguarde a confirmação dos dados deste período para lançar.' : futuro ? 'Dia futuro: o lançamento libera quando o dia chegar.' : foraDaSemana ? 'Funcionário só pode lançar do sábado da semana atual até hoje.' : 'Este dia está fechado. Só o administrador pode lançar ou alterar.'}</p>}
     </section>
   );
 }
@@ -1408,10 +1577,16 @@ export function ListaLancamentos({ linhas, nomeCategoria, nomePessoa, eu, diasFe
     const temComprovante = l.tipo === 'saida' && Boolean(l.comprovante);
     if (!window.confirm(`Excluir ${rotuloTipo(l.tipo).toLowerCase()} de ${formatarBRL(l.valor)} (${rotuloForma(l.forma)})${temComprovante ? ' e o comprovante anexado' : ''}?`)) return;
     try {
-      const { error } = await supabase.from('lancamentos').delete().eq('id', l.id);
-      if (error) {
-        avisar(traduzirErro(error), true);
-        return;
+      let exclusao = supabase.from('lancamentos').delete().eq('id', l.id);
+      if (l.versao != null) exclusao = exclusao.eq('versao', l.versao);
+      try {
+        confirmarMutacao(await exclusao.select('id'));
+      } catch (e) {
+        if (l.versao != null && e instanceof Error
+            && e.message.startsWith('Nenhum registro foi alterado')) {
+          throw new Error('Conflito de edição: este lançamento foi alterado em outro aparelho. Atualize a tela, confira os valores atuais e tente de novo.');
+        }
+        throw e;
       }
       let limpezaFalhou = false;
       if (temComprovante && l.comprovante) {
@@ -1551,6 +1726,7 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
     if (forma === 'dinheiro' && !manterSemDetalhe) {
       await salvarLancamentoDinheiro({
         id: lancamento.id,
+        versaoEsperada: lancamento.versao ?? null,
         data, tipo, valor: numero,
         descricao: descricao.trim(), categoriaId,
         entrou: tipo === 'entrada' ? entrouDinheiro : {},
@@ -1563,16 +1739,14 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
         id: lancamento.id,
         data, tipo, valor: numero, forma,
         bandeira: tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && bandeira ? bandeira : null,
+        descontoValor: desconto,
         parcelas: forma === 'credito' ? Number(parcelas) : 1,
         descricao: descricao.trim(), categoriaId,
+        versaoEsperada: lancamento.versao ?? null,
       });
-      if (aplicarTaxa) {
-        const { error } = await supabase.from('lancamentos').update(camposTaxa).eq('id', lancamento.id);
-        if (error) throw error;
-      }
       return;
     }
-    const { error } = await supabase.from('lancamentos').update({
+    let atualizacao = supabase.from('lancamentos').update({
       data,
       tipo,
       valor: numero,
@@ -1583,15 +1757,28 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
       descricao: descricao.trim(),
       categoria_id: categoriaId,
     }).eq('id', lancamento.id);
-    if (error) throw error;
+    if (lancamento.versao != null) atualizacao = atualizacao.eq('versao', lancamento.versao);
+    try {
+      confirmarMutacao(await atualizacao.select('id'));
+    } catch (e) {
+      if (lancamento.versao != null && e instanceof Error
+          && e.message.startsWith('Nenhum registro foi alterado')) {
+        throw new Error('Conflito de edição: este lançamento foi alterado em outro aparelho. Atualize a tela, confira os valores atuais e tente de novo.');
+      }
+      throw e;
+    }
   }
 
   async function enviar(e: FormEvent) {
     e.preventDefault();
     if (salvando) return;
-    if (!data) return avisar('Informe a data.', true);
+    if (!dataValida(data)) return avisar('Informe uma data válida.', true);
     if (dataFutura(data)) return avisar('Não é possível mover o lançamento para dia futuro. Espere o dia chegar.', true);
     if (eu.papel !== 'admin' && (!podeLancarNaData(data, eu.papel) || diasFechados.has(data))) return avisar('Funcionário só pode mover para dia aberto da semana atual.', true);
+    if (tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && !bandeira
+      && (lancamento.tipo !== 'entrada' || lancamento.forma !== forma || Boolean(lancamento.bandeira))) {
+      return avisar('Escolha a bandeira do cartão.', true);
+    }
     if (existente && tipo !== 'saida' && !removerExistente) {
       return avisar('Remova o comprovante antes de transformar esta saída em entrada.', true);
     }
@@ -1788,7 +1975,10 @@ function FechamentoDia({ euId, data, fechamento, totais, titulo, avisar, recarre
     try {
     resultado = fechar
       ? await supabase.from('fechamentos').insert({ data, fechado_por: euId, resumo: resumoTexto(`Ion Eletric · Caixa da Loja — ${titulo}`, totais) })
-      : await supabase.from('fechamentos').delete().eq('data', data);
+      : await (async () => {
+          confirmarMutacao(await supabase.from('fechamentos').delete().eq('data', data).select('data'));
+          return { error: null };
+        })();
     } catch (e) { resultado = { error: e }; }
     setPendente(false);
     if (resultado.error) avisar(traduzirErro(resultado.error), true);

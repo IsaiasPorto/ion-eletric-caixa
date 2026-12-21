@@ -157,6 +157,8 @@ export function normalizarDetalhe(bruto: unknown): DetalheDinheiro | null {
 export interface DadosLancamentoDinheiro {
   id?: string | null;
   clientId?: string | null;
+  /** Versão otimista esperada na edição (A5); null = sem trava. */
+  versaoEsperada?: number | null;
   data: string;
   tipo: 'entrada' | 'saida';
   valor: number;
@@ -170,10 +172,16 @@ export interface DadosLancamentoDinheiro {
  * Salva lançamento em dinheiro + detalhamento por denominação numa
  * transação só (RPC): ou grava tudo, ou nada. Devolve o id do lançamento.
  */
+function rpcAusente(error: unknown): boolean {
+  const e = (error ?? {}) as { code?: string; message?: string };
+  return ['42883', 'PGRST202'].includes(String(e.code ?? ''))
+    || /does not exist|schema cache|could not find the function/i.test(String(e.message ?? ''));
+}
+
 export async function salvarLancamentoDinheiro(d: DadosLancamentoDinheiro): Promise<string> {
-  const { data, error } = await supabase.rpc('salvar_lancamento_dinheiro', {
-    p_id: d.id,
-    p_client_id: d.clientId,
+  const parametros = {
+    p_id: d.id ?? null,
+    p_client_id: d.clientId ?? null,
     p_data: d.data,
     p_tipo: d.tipo,
     p_valor: d.valor,
@@ -181,7 +189,15 @@ export async function salvarLancamentoDinheiro(d: DadosLancamentoDinheiro): Prom
     p_categoria_id: d.categoriaId,
     p_entrou: contagemCompacta(d.entrou),
     p_saiu: contagemCompacta(d.saiu),
+  };
+  let { data, error } = await supabase.rpc('salvar_lancamento_dinheiro_v3', {
+    ...parametros,
+    p_versao_esperada: d.versaoEsperada ?? null,
   });
+  if (error && rpcAusente(error)) {
+    // Migration A5 ainda não aplicada: RPC anterior, sem trava.
+    ({ data, error } = await supabase.rpc('salvar_lancamento_dinheiro', parametros));
+  }
   if (error) throw error;
   const id = Array.isArray(data) ? data[0] : data;
   if (!id) throw new Error('Não foi possível confirmar o lançamento salvo.');
@@ -258,21 +274,32 @@ export async function atualizarLancamentoRemovendoDinheiro(args: {
   valor: number;
   forma: string;
   bandeira?: string | null;
+  descontoValor?: number | null;
   parcelas: number;
   descricao: string;
   categoriaId: string;
+  versaoEsperada?: number | null;
 }): Promise<string> {
-  const { data, error } = await supabase.rpc('atualizar_lancamento_removendo_dinheiro', {
+  const parametros = {
     p_id: args.id,
     p_data: args.data,
     p_tipo: args.tipo,
     p_valor: args.valor,
     p_forma: args.forma,
     p_bandeira: args.bandeira ?? null,
+    p_taxa_desconto_valor: args.descontoValor ?? null,
     p_parcelas: args.parcelas,
     p_descricao: args.descricao,
     p_categoria_id: args.categoriaId,
+  };
+  let { data, error } = await supabase.rpc('atualizar_lancamento_removendo_dinheiro_v3', {
+    ...parametros,
+    p_versao_esperada: args.versaoEsperada ?? null,
   });
+  if (error && rpcAusente(error)) {
+    ({ data, error } = await supabase.rpc('atualizar_lancamento_removendo_dinheiro_v2', parametros));
+  }
   if (error) throw error;
+  if (!data) throw new Error('Não foi possível confirmar a atualização do lançamento.');
   return String(data);
 }

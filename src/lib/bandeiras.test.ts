@@ -20,8 +20,8 @@ describe('taxas por bandeira (tela + banco)', () => {
   });
 
   it('taxa manual no próprio lançamento e na edição (R$ manda, % exibido)', () => {
-    expect(app).toContain('Taxa manual (R$ descontado)');
-    expect(app).toContain('Em branco usa a taxa da bandeira');
+    expect(app).toContain('Taxa manual (R$)');
+    expect(app).toContain('Desconto em R$ · em branco usa a bandeira');
     expect(app).toContain('taxa_manual: desconto !== null');
     expect(app).toContain('taxa_desconto_valor: desconto');
     // Novo lançamento e edição usam o mesmo campo.
@@ -92,5 +92,11 @@ describe('taxas por bandeira (tela + banco)', () => {
     expect(styles2).toContain('.linha-lancamento:has(.campo-bandeira):has(.campo-parcelas)');
     expect(financeiroCss).toContain('.fin-bandeiras-grade');
     expect(financeiroCss).toContain('@media (max-width: 640px)');
+    // Taxa manual integrada à segunda fileira da grade de 12 colunas,
+    // sem ocupar uma linha sozinha nem deixar vazio no card.
+    expect(styles).toContain('grid-template-columns: repeat(12, minmax(0, 1fr))');
+    expect(styles).toContain('.linha-lancamento:has(.campo-taxa-manual) .campo-descricao');
+    expect(styles).toContain('.linha-lancamento .campo-taxa-manual');
+    expect(styles2).toContain('.linha-lancamento:has(.campo-taxa-manual) .botao.ok');
   });
 });
