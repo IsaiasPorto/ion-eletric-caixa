@@ -1,0 +1,38 @@
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  conferir:
+    name: Site público respondendo
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir HTTP 200 e título (3 tentativas)
+        env:
+          URL_LOJA: https://project-m-caixa.vercel.app/
+        run: |
+          set -u
+          for tentativa in 1 2 3; do
+            corpo="$(mktemp)"
+            codigo="$(curl -sS -L --max-time 20 -o "$corpo" -w '%{http_code}' "$URL_LOJA" || echo '000')"
+            echo "tentativa $tentativa: HTTP $codigo"
+            if [ "$codigo" = "200" ] && grep -q '<title>Ion Eletric</title>' "$corpo"; then
+              grep -o 'name="ion-build" content="[^"]*"' "$corpo" || echo 'sem meta ion-build'
+              echo 'Site no ar.'
+              exit 0
+            fi
+            sleep 20
+          done
+          echo '::error::Site da loja não respondeu HTTP 200 com o título esperado em 3 tentativas.'
+          exit 1
