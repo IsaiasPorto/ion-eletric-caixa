@@ -35,6 +35,8 @@ então o conteúdo do repo não é byte a byte o que rodou em produção.
 | 202612211600_identidade_admin_maximo_uuid.sql | aplicada em 2026-12-21 | P0: UUID imutável semeado pela regra antiga (1 candidato), auto-confirmação removida, revogação explícita; backup verificado antes, contagens/totais preservados, frontend novo publicado em seguida |
 | 202612211800_pacotes_a_b_gratis.sql | aplicada em 2026-12-21 | Pacotes A+B grátis: DAV não forjável, validações de cartão no servidor, idempotência boletos/contas/saldos, versão otimista de edição, rate limit por origem na solicitação de aparelho. Testada em PGlite (`tests/pacotes-a-b-db.mjs`, 138 verificações, aplicada 2× sobre dados). Aplicada em transação única após backup verificável (contagens/totais/gaveta preservados; sondas revertidas DAV/cartão/idempotência/conflito/rate-limit aprovadas), antes da publicação única do frontend. Rollback planejado e testado em PGlite (fora do repo) |
 
+| 202612211900_longevidade_aparelhos.sql | **pendente** | Renovação antecipada de aparelho nos últimos 7 dias, só por administrador, +30 dias do vencimento atual e com auditoria. Testada em PGlite (`tests/longevidade-db.mjs`, 6 verificações, aplicada 2×). **Aplicar com backup antes de publicar o frontend que mostra o botão Renovar**; frontend novo sem esta migration mostra erro ao renovar. |
+
 ## Regras
 
 - Migration nova entra no fim, idempotente quando possível, testada em

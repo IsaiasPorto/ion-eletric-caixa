@@ -339,7 +339,7 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
 
   useEffect(() => {
     void carregarSolicitacoes();
-    const id = window.setInterval(() => void carregarSolicitacoes(), 15000);
+    const id = window.setInterval(() => { if (document.visibilityState === 'visible') void carregarSolicitacoes(); }, 30000);
     return () => window.clearInterval(id);
   }, [carregarSolicitacoes]);
 
@@ -445,10 +445,11 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
     if (pessoa.id === eu.id) await recarregarEu();
   }
 
-  async function decidir(sol: SolicitacaoDispositivo, acao: 'aprovar' | 'recusar' | 'revogar' | 'reativar', papel: Papel | null = null) {
+  async function decidir(sol: SolicitacaoDispositivo, acao: 'aprovar' | 'recusar' | 'revogar' | 'reativar' | 'renovar', papel: Papel | null = null) {
     const texto = acao === 'aprovar' ? `Aprovar ${sol.nome} (código ${sol.codigoConferencia}) como ${papel === 'admin' ? 'administrador' : 'funcionário'} neste aparelho por 1 mês?`
       : acao === 'recusar' ? `Recusar a solicitação de ${sol.nome}?`
       : acao === 'revogar' ? `Revogar o acesso de ${sol.nome} neste aparelho?`
+      : acao === 'renovar' ? `Renovar o acesso de ${sol.nome} neste aparelho por mais 1 mês, mantendo o mesmo perfil?`
       : `Reativar o acesso de ${sol.nome} neste aparelho?`;
     if (!window.confirm(texto)) return;
     setPendente(`dispositivo-${sol.id}`);
@@ -478,7 +479,7 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
       {admin && <>
       <section className="cartao config-cartao largo-config">
         <h2>Solicitações de acesso sem PIN</h2>
-        <p className="subtitulo">Confira o código mostrado no aparelho da pessoa antes de aprovar. A aprovação vale por <strong>1 mês</strong>; depois a pessoa solicita de novo e você aprova outra vez. Revogue se o aparelho for perdido ou trocado. Autorização revogada, recusada ou expirada pode ser apagada da lista; os lançamentos da pessoa permanecem.</p>
+        <p className="subtitulo">Confira o código mostrado no aparelho da pessoa antes de aprovar. A aprovação vale por <strong>1 mês</strong>. Nos últimos 7 dias, renove aqui sem interromper o aparelho; depois do vencimento, a pessoa solicita de novo e você aprova outra vez. Revogue se o aparelho for perdido ou trocado. Autorização revogada, recusada ou expirada pode ser apagada da lista; os lançamentos da pessoa permanecem.</p>
         <div className="acoes"><button type="button" className="botao secundario pequeno" onClick={() => void carregarSolicitacoes()}>Atualizar solicitações</button></div>
         {erroSolicitacoes && <p className="aviso erro" role="alert">Não foi possível carregar as solicitações: {erroSolicitacoes}</p>}
         <div className="solicitacoes">{solicitacoes.length ? solicitacoes.map((sol) => <article key={sol.id} className="solicitacao-linha">
@@ -487,6 +488,7 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
           <div className="acoes">
             {sol.status === 'pendente' && <><button className="botao primario pequeno" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'aprovar', 'funcionario')}>Aprovar funcionário</button><button className="botao secundario pequeno" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'aprovar', 'admin')}>Aprovar chefe</button><button className="botao fantasma pequeno perigo-texto" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'recusar')}>Recusar</button></>}
             {(sol.status === 'aprovado' || sol.status === 'pendente') && <button className="botao secundario pequeno" disabled={pendente === `nome-${sol.id}`} onClick={() => void alterarNomeAdmin(sol.id, sol.nome, 'dispositivo')}>Alterar nome</button>}
+            {sol.status === 'aprovado' && sol.sessaoExpiraEm && (() => { const dias = Math.ceil((Date.parse(sol.sessaoExpiraEm) - Date.now()) / 86_400_000); return dias <= 7 && dias > 0 ? <><span className="etiqueta papel-pendente">vence em {dias} dia{dias === 1 ? '' : 's'}</span><button className="botao primario pequeno" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'renovar')}>Renovar por 1 mês</button></> : null; })()}
             {sol.status === 'aprovado' && <button className="botao fantasma pequeno perigo-texto" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'revogar')}>Revogar aparelho</button>}
             {(sol.status === 'revogado' || sol.status === 'recusado') && <button className="botao secundario pequeno" disabled={pendente === `dispositivo-${sol.id}`} onClick={() => void decidir(sol, 'reativar', sol.papel ?? 'funcionario')}>Reativar por 1 mês</button>}
             {sol.status === 'expirado' && <span className="nota">Aguardando nova solicitação da pessoa</span>}

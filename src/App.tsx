@@ -299,7 +299,7 @@ export default function App() {
       if (Number.isFinite(epoch)) setBaseServidor({ epoch, mono: performance.now() });
     };
     void buscar();
-    const idBusca = window.setInterval(() => void buscar(), 60000);
+    const idBusca = window.setInterval(() => { if (document.visibilityState === 'visible') void buscar(); }, 60000);
     const idTick = window.setInterval(() => setRelogioTurno((n) => n + 1), 10000);
     const aoFocar = () => void buscar();
     window.addEventListener('focus', aoFocar);
@@ -338,7 +338,7 @@ export default function App() {
     if (cargaEu.current && !forcar) return cargaEu.current;
     const seq = ++seqEu.current;
     const tarefa = (async () => {
-      // A rechecagem roda a cada 10s. Uma falha transitória de rede não
+      // A rechecagem roda a cada 30s. Uma falha transitória de rede não
       // pode trocar a área logada pela tela de erro por um instante
       // (glitch branco relatado em 2026-12-21): com sessão já aberta,
       // tenta uma segunda vez antes de travar. Revogação de verdade
@@ -407,7 +407,7 @@ export default function App() {
       }
     });
     const conferir = () => { if (document.visibilityState === 'visible') void recarregarEu(); };
-    const intervalo = window.setInterval(conferir, 10000);
+    const intervalo = window.setInterval(conferir, 30000);
     const aoMudarConta = (ev: StorageEvent) => {
       if (ev.key === 'ion-eletric-dispositivo-ativo' || ev.key === 'ion-eletric-dispositivos' || ev.key === null) {
         window.location.reload();
@@ -1003,12 +1003,12 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
         {erro && <div className="aviso erro" role="alert">{erro} <button onClick={() => void recarregarTudo(true)}>Tentar de novo</button></div>}
         {eu.tipoAcesso === 'dispositivo' && eu.sessaoExpiraEm && (() => {
           const dias = Math.ceil((Date.parse(eu.sessaoExpiraEm) - Date.now()) / 86_400_000);
-          return dias <= 3 ? (
+          return dias <= 7 ? (
             <div className="aviso alerta" role="status">
               {dias <= 0
                 ? 'Sua autorização sem PIN vence hoje. '
                 : `Sua autorização sem PIN vence em ${dias} dia${dias === 1 ? '' : 's'} (${formatarDataHora(eu.sessaoExpiraEm)}). `}
-              Depois do vencimento será preciso solicitar e o administrador aprovar de novo.
+              Peça ao administrador para renovar em Configurações antes do vencimento; depois dele será preciso solicitar e aprovar de novo.
             </div>
           ) : null;
         })()}

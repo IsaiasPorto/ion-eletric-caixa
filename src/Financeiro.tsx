@@ -758,6 +758,9 @@ export function Financeiro({ eu, hoje: hojeProp, avisar, ativo = true }: Finance
                   ? `Último backup registrado: ${formatarDataHora(dados.ultimoBackup.dados.quando)}${dados.ultimoBackup.dados.tamanhoBytes ? ` (${Math.max(1, Math.round(dados.ultimoBackup.dados.tamanhoBytes / 1024))} KB)` : ''}${dados.ultimoBackup.dados.detalhe ? ` (${dados.ultimoBackup.dados.detalhe})` : ''}.`
                   : 'Nenhum backup registrado ainda.'}
               </p>
+              {(!dados.ultimoBackup.dados?.quando || Date.now() - Date.parse(dados.ultimoBackup.dados.quando) > 8 * 86_400_000) && (
+                <p className="aviso alerta" role="status"><strong>Backup vencido:</strong> baixe um novo, criptografe/guarde fora deste aparelho e confira a cópia. A rotina segura é semanal.</p>
+              )}
               <button
                 className="botao primario pequeno"
                 disabled={ocupado !== null}

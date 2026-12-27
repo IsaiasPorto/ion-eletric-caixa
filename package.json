@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "typecheck": "tsc -b --noEmit",
-    "test:db": "node tests/integridade-db.mjs && node tests/identidade-admin-maximo-db.mjs && node tests/pacotes-a-b-db.mjs",
+    "test:db": "node tests/integridade-db.mjs && node tests/identidade-admin-maximo-db.mjs && node tests/pacotes-a-b-db.mjs && node tests/longevidade-db.mjs",
     "check:segredos": "node scripts/verificar-sem-segredos.mjs",
     "check": "npm run check:segredos && npm run typecheck && npm test && npm run test:db && npm run build"
   },

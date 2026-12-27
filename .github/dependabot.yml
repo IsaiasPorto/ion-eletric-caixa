@@ -12,7 +12,10 @@ updates:
       day: monday
       time: '09:00'
       timezone: America/Bahia
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    insecure-external-code-execution: deny
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
     commit-message:
@@ -32,7 +35,10 @@ updates:
       day: monday
       time: '09:00'
       timezone: America/Bahia
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
+    insecure-external-code-execution: deny
+    cooldown:
+      default-days: 7
     labels:
       - dependencies
       - github-actions

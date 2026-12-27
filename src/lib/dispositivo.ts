@@ -273,7 +273,7 @@ export async function listarSolicitacoesDispositivo(): Promise<SolicitacaoDispos
 
 export async function decidirAcessoDispositivo(
   id: string,
-  acao: 'aprovar' | 'recusar' | 'revogar' | 'reativar',
+  acao: 'aprovar' | 'recusar' | 'revogar' | 'reativar' | 'renovar',
   papel: Papel | null = null,
 ): Promise<void> {
   const { error } = await supabase.rpc('decidir_acesso_dispositivo', {

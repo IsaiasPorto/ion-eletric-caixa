@@ -50,6 +50,7 @@ const ROTULOS: Record<string, string> = {
   vendas_anteriores_excluido: 'Valores anteriores removidos',
   acesso_solicitado: 'Solicitação sem PIN',
   acesso_aprovado: 'Aparelho aprovado',
+  acesso_renovado: 'Aparelho renovado',
   acesso_recusado: 'Solicitação recusada',
   acesso_revogado: 'Aparelho revogado',
   acesso_expirado: 'Autorização vencida',
