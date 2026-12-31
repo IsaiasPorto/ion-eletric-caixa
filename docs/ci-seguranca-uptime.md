@@ -14,7 +14,7 @@ arquivos só passam a valer quando o lote com eles for enviado.
 | Pré-publicação local | `npm run check` | O mesmo roteiro do CI (menos o audit, que depende do registro npm) para rodar antes de publicar. |
 | Dependabot | `.github/dependabot.yml` | PRs semanais (segunda 09:00, Bahia) de npm e GitHub Actions; minor/patch agrupados, major separado, no máximo 5 PRs abertos. Nada mergeia sozinho: cada PR passa pelo CI e espera aprovação. |
 | CodeQL | `.github/workflows/codeql.yml` | Análise estática de segurança JS/TS (`security-extended`) em push/PR, semanal e manual. Gratuito em repo público. |
-| Uptime | `.github/workflows/uptime.yml` | A cada 30 min o GitHub visita `https://project-m-caixa.vercel.app/`, exige HTTP 200 + título `Ion Eletric` (3 tentativas) e registra a meta `ion-build`. Sem segredo, sem conta externa. |
+| Uptime | `.github/workflows/uptime.yml` | A cada 30 min o GitHub visita `https://project-m-caixa.vercel.app/`, exige HTTP 200 + título `Ion Eletric` (3 tentativas), registra a meta `ion-build` e chama a RPC pública `agora_servidor()` no Supabase (só devolve a hora do servidor; sem login, sem ler lançamentos e sem alterar dados). A atividade regular no banco evita a pausa por baixa atividade do plano gratuito. A chave publishable é pública por desenho; nenhum segredo é usado. |
 | Build-info | `src/lib/buildInfo.ts`, `vite.config.ts` | Versão + commit curto + ambiente + data/hora de build, discretos no login, no rodapé e na tela de erro, e na meta `ion-build` do HTML. Só valores sanitizados de lista fechada; nenhuma chave, URL do banco ou dado da loja. Build local mostra `local` no lugar do commit. |
 
 ## Ativação no painel do GitHub (uma vez, depois do push do lote)
@@ -48,8 +48,9 @@ Falha de workflow agendado só avisa quem acompanha o repositório:
    conta se e-mails de falha de Actions estão ligados.
 2. Teste com **Actions → Uptime → Run workflow** depois do push.
 
-Limites honestos do uptime: confere só o site estático (não faz login,
-não prova o Supabase), o GitHub pode atrasar o agendamento, desativa
+Limites honestos do uptime: confere o site estático e uma consulta leve
+ao banco (não faz login nem lê dados da loja), o GitHub pode atrasar o
+agendamento, desativa
 agendamentos após cerca de 60 dias sem atividade no repositório (o lote
 semanal evita) e o alerta é e-mail do GitHub — sem SMS/WhatsApp e sem
 serviço pago. Se um dia isso deixar de bastar, a alternativa gratuita

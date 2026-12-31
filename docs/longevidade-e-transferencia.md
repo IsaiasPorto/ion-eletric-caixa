@@ -26,7 +26,7 @@ seguro: existe manutenção real pequena e previsível.
 
 | Risco | Prazo | Solução | Automação | Intervenção humana |
 |---|---:|---|---|---|
-| Supabase pausar por baixa atividade | ~7 dias | uso real diário; em fechamento longo, aceitar pausa e restaurar pelo painel em até 1 ano | aviso por e-mail da Supabase; uptime só prova frontend | conferir e-mail; restaurar se pausar |
+| Supabase pausar por baixa atividade | ~7 dias | uso real diário e consulta leve automática `agora_servidor()` a cada 30 min pelo GitHub Actions; se ainda pausar, restaurar pelo painel em até 1 ano | aviso por e-mail da Supabase; uptime prova frontend e banco | conferir e-mail; restaurar se pausar |
 | Aparelho vencer | 30 dias | aviso 7 dias + renovação antecipada por admin | selo/botão na tela; auditoria | admin renova; escalonar vencimentos |
 | Backup envelhecer | semanal | D1 criptografado + cópia externa + senha fora da VM | aviso na tela após 8 dias; checksum/retenção | admin máximo exporta; guardar cópia |
 | Workflows agendados desativarem | 60 dias sem atividade no repo | manutenção real a cada 30–45 dias | CI/CodeQL/Uptime/Dependabot | revisar/mergear PR ou commit real de manutenção |
