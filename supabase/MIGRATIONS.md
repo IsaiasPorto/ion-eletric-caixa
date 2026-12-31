@@ -38,6 +38,7 @@ então o conteúdo do repo não é byte a byte o que rodou em produção.
 | 202612211900_longevidade_aparelhos.sql | **pendente** | Renovação antecipada de aparelho nos últimos 7 dias, só por administrador, +30 dias do vencimento atual e com auditoria. Testada em PGlite (`tests/longevidade-db.mjs`, 6 verificações, aplicada 2×). **Aplicar com backup antes de publicar o frontend que mostra o botão Renovar**; frontend novo sem esta migration mostra erro ao renovar. |
 
 | 202612311100_dinheiro_sem_cedulas_no_lancamento.sql | aplicada em 2026-12-31 | Lançamento em dinheiro sem contagem de cédulas (só no Caixa físico); editar lançamento antigo detalhado mantendo dinheiro estorna o detalhamento. SQL Editor: "Success. No rows returned". Frontend publicado em seguida. |
+| 202612311130_funcionarios_loja.sql | aplicada em 2026-12-31 | Funcionários da loja (seletor Quem está vendendo no PC loja, seed Isaias/Ionilson), lancamentos.autor_nome, saldo do Caixa físico para usuário aprovado, dados de materiais_loja apagados de vez (fica só Lista de faltas). SQL Editor: "Success. No rows returned". Frontend publicado em seguida. |
 
 ## Regras
 

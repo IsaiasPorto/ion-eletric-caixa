@@ -50,7 +50,7 @@ function mensagemErro(e: unknown): string {
 }
 
 export function Materiais({ avisar, ativo = true }: { ativo?: boolean; avisar: (t: string, erro?: boolean) => void }) {
-  const [secao, setSecao] = useState<SecaoMateriais>('fios_cabos');
+  const [secao, setSecao] = useState<SecaoMateriais | SecaoCadastro>('faltas');
   const [materiais, setMateriais] = useState<Material[]>([]);
   const [faltas, setFaltas] = useState<Falta[]>([]);
   const [carregando, setCarregando] = useState(true);
@@ -331,7 +331,7 @@ export function Materiais({ avisar, ativo = true }: { ativo?: boolean; avisar: (
         <p className="sobretitulo">Balcão da loja</p>
         <h2 className="mat-titulo">Materiais</h2>
         <p className="nota mat-subtitulo">
-          Preço por metro, tintas e lista de faltas — todo mundo aprovado vê e cadastra.
+          Lista de faltas da loja — todo mundo aprovado vê e anota.
         </p>
       </header>
 

@@ -2178,3 +2178,9 @@ html { overflow-anchor: none; }
   .nav-principal button { padding-inline: 8px; font-size: .88rem; }
   .usuario > span { display: none; }
 }
+
+/* Seletor "Quem está vendendo" (PC loja) na linha de lançamento */
+.linha-lancamento .campo-funcionario { grid-column: span 3; }
+.linha-lancamento:has(.campo-funcionario) .campo-descricao { grid-column: span 5; }
+.linha-lancamento:has(.campo-funcionario):has(.campo-taxa-manual) .campo-descricao { grid-column: span 3; }
+.linha-lancamento:has(.campo-funcionario):has(.campo-taxa-manual) .campo-taxa-manual { grid-column: span 3; }

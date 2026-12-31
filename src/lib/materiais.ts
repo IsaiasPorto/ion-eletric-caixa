@@ -3,18 +3,17 @@ import { carregarTodasPaginas, confirmarMutacao } from './paginacao';
 import { hojeBahia, nomeMes } from './caixa';
 
 /** Seções da aba Materiais, na ordem dos botões no topo. */
+// Desde 2026-12-31 a aba Materiais tem só a Lista de faltas: as seções de
+// cadastro (fios, tubos, mangueiras, cordas, pregos, tintas) saíram da tela
+// e os dados foram apagados. SecaoCadastro resta só como tipo legado do
+// código inalcançável dessas seções.
 export const SECOES_MATERIAIS = [
-  { id: 'fios_cabos', rotulo: 'Fios e cabos', porMetro: true },
-  { id: 'tubos', rotulo: 'Tubos', porMetro: true },
-  { id: 'mangueiras', rotulo: 'Mangueiras', porMetro: true },
-  { id: 'cordas_arames', rotulo: 'Cordas e arames', porMetro: true },
-  { id: 'pregos', rotulo: 'Pregos', porMetro: true },
   { id: 'faltas', rotulo: 'Lista de faltas', porMetro: false },
-  { id: 'tintas', rotulo: 'Tintas', porMetro: false },
 ] as const;
 
 export type SecaoMateriais = (typeof SECOES_MATERIAIS)[number]['id'];
-export type SecaoCadastro = Exclude<SecaoMateriais, 'faltas'>;
+export type SecaoCadastro =
+  | 'fios_cabos' | 'tubos' | 'mangueiras' | 'cordas_arames' | 'pregos' | 'tintas';
 
 export interface Material {
   id: string;
@@ -45,11 +44,13 @@ export interface Falta {
   atualizado_em: string;
 }
 
-export function rotuloSecao(secao: SecaoMateriais): string {
+export function rotuloSecao(secao: SecaoMateriais | SecaoCadastro): string {
   return SECOES_MATERIAIS.find((s) => s.id === secao)?.rotulo ?? secao;
 }
 
-export function secaoPorMetro(secao: SecaoMateriais): boolean {
+export function secaoPorMetro(secao: SecaoMateriais | SecaoCadastro): boolean {
+  // Seções legadas de metro (fora da tela desde 2026-12-31).
+  if (secao !== 'faltas' && secao !== 'tintas') return true;
   return SECOES_MATERIAIS.find((s) => s.id === secao)?.porMetro ?? false;
 }
 

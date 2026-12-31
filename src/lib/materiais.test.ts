@@ -47,16 +47,8 @@ function falta(parcial: Partial<Falta>): Falta {
 }
 
 describe('aba Materiais', () => {
-  it('tem as sete seções pedidas, nesta ordem', () => {
-    expect(SECOES_MATERIAIS.map((s) => s.rotulo)).toEqual([
-      'Fios e cabos',
-      'Tubos',
-      'Mangueiras',
-      'Cordas e arames',
-      'Pregos',
-      'Lista de faltas',
-      'Tintas',
-    ]);
+  it('tem só a Lista de faltas (seções de cadastro removidas em 2026-12-31)', () => {
+    expect(SECOES_MATERIAIS.map((s) => s.rotulo)).toEqual(['Lista de faltas']);
   });
 
   it('preço por metro nas cinco seções de metro, não em tintas/faltas', () => {

@@ -188,8 +188,8 @@ export function calcularBI(
     if (!categorias.has(l.categoria_id)) categorias.set(l.categoria_id, grupoVazio(l.categoria_id, nomeCategoria(l.categoria_id)));
     somarGrupo(categorias.get(l.categoria_id)!, l);
 
-    const autorId = l.criado_por || 'sem-autor';
-    if (!autores.has(autorId)) autores.set(autorId, grupoVazio(autorId, nomeAutor(l.criado_por)));
+    const autorId = l.autor_nome ? `nome:${l.autor_nome}` : (l.criado_por || 'sem-autor');
+    if (!autores.has(autorId)) autores.set(autorId, grupoVazio(autorId, l.autor_nome || nomeAutor(l.criado_por)));
     somarGrupo(autores.get(autorId)!, l);
 
     const indiceSemana = indiceDiaSemanaLoja(l.data);
@@ -385,7 +385,7 @@ export function linhasPowerBI(
         parcelas: l.parcelas ?? '',
         descricao: l.descricao,
         categoria: nomeCategoria(l.categoria_id),
-        autor: nomeAutor(l.criado_por),
+        autor: l.autor_nome || nomeAutor(l.criado_por),
         retroativo: l.retroativo ? 'Sim' : 'Não',
         criado_em: l.criado_em,
         alterado_em: l.alterado_em ?? '',

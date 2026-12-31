@@ -10,6 +10,7 @@ import {
   traduzirErro,
 } from './lib/caixa';
 import {
+  listarFuncionariosLoja,
   listarMetas,
   listarVendasAnteriores,
   salvarVendaAnterior,
@@ -18,6 +19,7 @@ import {
   resumo,
   type Categoria,
   type Eu,
+  type FuncionarioLoja,
   type Meta,
   type Papel,
   type Pessoa,
@@ -316,6 +318,8 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
   const [listaAnteriores, setListaAnteriores] = useState<VendaAnterior[]>(vendasAnteriores);
   const anteriorSujoRef = useRef(false);
   const [novaCategoria, setNovaCategoria] = useState('');
+  const [funcionariosLoja, setFuncionariosLoja] = useState<FuncionarioLoja[]>([]);
+  const [novoFuncionario, setNovoFuncionario] = useState('');
   const [pendente, setPendente] = useState<string | null>(null);
   const [solicitacoes, setSolicitacoes] = useState<SolicitacaoDispositivo[]>([]);
   // Quem é o administrador máximo, segundo o banco (por id, sem e-mail
@@ -342,6 +346,15 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
       .catch(() => { if (ativo) setIdsAdminMaximo(new Set(eu.adminMaximo ? [eu.id] : [])); });
     return () => { ativo = false; };
   }, [admin, eu.tipoAcesso, eu.adminMaximo, eu.id, idsContasEmail]);
+
+  useEffect(() => {
+    if (!admin) return;
+    let ativo = true;
+    listarFuncionariosLoja()
+      .then((lista) => { if (ativo) setFuncionariosLoja(lista); })
+      .catch((e) => { if (ativo) avisar(traduzirErro(e), true); });
+    return () => { ativo = false; };
+  }, [admin, avisar]);
 
   useEffect(() => {
     void carregarSolicitacoes();
@@ -667,6 +680,24 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
           <button className="botao primario">Adicionar</button>
         </form>
         <div className="lista-categorias">{categorias.map((c) => <div key={c.id} className="categoria-linha"><span className={c.ativa ? '' : 'inativa'}>{c.nome}</span><button className="botao fantasma pequeno" onClick={() => void acao(`categoria-${c.id}`, () => supabase.from('categorias').update({ ativa: !c.ativa }).eq('id', c.id), c.ativa ? 'Categoria desativada.' : 'Categoria ativada.')}>{c.ativa ? 'Desativar' : 'Ativar'}</button></div>)}</div>
+      </section>
+
+      <section className="cartao config-cartao">
+        <h2>Funcionários da loja</h2>
+        <p className="subtitulo">Estes nomes aparecem no seletor “Quem está vendendo” do Novo lançamento quando a conta do PC da loja está logada. O lançamento fica registrado no nome escolhido.</p>
+        <form className="campo-com-botao" onSubmit={(e) => { e.preventDefault(); const nomeFunc = novoFuncionario.trim(); if (!nomeFunc) return; void acao('funcionario-novo', () => supabase.from('funcionarios_loja').insert({ nome: nomeFunc, ordem: Math.max(0, ...funcionariosLoja.map((f) => f.ordem)) + 1 }), 'Funcionário adicionado.').then(async () => { setNovoFuncionario(''); setFuncionariosLoja(await listarFuncionariosLoja().catch(() => funcionariosLoja)); }); }}>
+          <input maxLength={60} placeholder="Nome do funcionário" value={novoFuncionario} onChange={(e) => setNovoFuncionario(e.target.value)} />
+          <button className="botao primario">Adicionar</button>
+        </form>
+        <div className="lista-categorias">{funcionariosLoja.length ? funcionariosLoja.map((f) => (
+          <div key={f.id} className="categoria-linha">
+            <span className={f.ativo ? '' : 'inativa'}>{f.nome}</span>
+            <span className="acoes">
+              <button className="botao fantasma pequeno" onClick={() => void acao(`funcionario-${f.id}`, () => supabase.from('funcionarios_loja').update({ ativo: !f.ativo }).eq('id', f.id), f.ativo ? 'Funcionário desativado.' : 'Funcionário ativado.').then(async () => setFuncionariosLoja(await listarFuncionariosLoja().catch(() => funcionariosLoja)))}>{f.ativo ? 'Desativar' : 'Ativar'}</button>
+              <button className="botao fantasma pequeno perigo-texto" onClick={() => { if (window.confirm(`Excluir ${f.nome} da lista de funcionários? Lançamentos já feitos mantêm o nome.`)) void acao(`funcionario-excluir-${f.id}`, () => supabase.from('funcionarios_loja').delete().eq('id', f.id), 'Funcionário excluído.').then(async () => setFuncionariosLoja(await listarFuncionariosLoja().catch(() => funcionariosLoja))); }}>Excluir</button>
+            </span>
+          </div>
+        )) : <p className="nota">Nenhum funcionário cadastrado ainda.</p>}</div>
       </section>
 
       </>}

@@ -121,7 +121,7 @@ describe('rolagem no computador (tela que às vezes não sobe)', () => {
     expect(app).toContain("setModo('dia');");
     expect(app).toContain('setData(hojeBahia());');
     // Materiais nasce em Fios e cabos, a primeira seção.
-    expect(materiaisFonte as string).toContain("useState<SecaoMateriais>('fios_cabos')");
+    expect(materiaisFonte as string).toContain("'faltas')");
   });
 
   it('rodinha sobre campo de texto comum não é interceptada', () => {

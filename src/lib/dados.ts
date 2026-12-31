@@ -76,6 +76,8 @@ export interface Lancamento {
   descricao: string;
   categoria_id: string;
   criado_por: string;
+  /** Funcionário escolhido no seletor do PC loja; null = autor é a conta. */
+  autor_nome?: string | null;
   criado_em: string;
   /** Horário real da venda, quando conhecido; null = ambíguo/sem fonte. */
   horario_venda?: string | null;
@@ -269,6 +271,24 @@ export async function listarPessoas(): Promise<Pessoa[]> {
         nomeAlteradoEm: (p.nome_alterado_em as string | null) ?? null,
       }));
   return [...antigas, ...porAparelho];
+}
+
+export interface FuncionarioLoja {
+  id: string;
+  nome: string;
+  ativo: boolean;
+  ordem: number;
+}
+
+/** Funcionários que aparecem no seletor do lançamento do PC loja. */
+export async function listarFuncionariosLoja(): Promise<FuncionarioLoja[]> {
+  const { data, error } = await supabase
+    .from('funcionarios_loja')
+    .select('id,nome,ativo,ordem')
+    .order('ordem')
+    .order('nome');
+  if (error) throw error;
+  return (data ?? []) as FuncionarioLoja[];
 }
 
 export async function listarCategorias(): Promise<Categoria[]> {

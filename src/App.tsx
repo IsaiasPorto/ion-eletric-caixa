@@ -45,6 +45,7 @@ import {
   exportarLancamentos,
   listarCategorias,
   listarFechamentos,
+  listarFuncionariosLoja,
   listarMetas,
   listarPessoas,
   listarVendasAnteriores,
@@ -56,6 +57,7 @@ import {
   type Comprovante,
   type Eu,
   type Fechamento,
+  type FuncionarioLoja,
   type Filtros,
   type Lancamento,
   type Meta,
@@ -754,6 +756,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   }, [tela]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [pessoas, setPessoas] = useState<Pessoa[]>([]);
+  const [funcionariosLoja, setFuncionariosLoja] = useState<FuncionarioLoja[]>([]);
   const [linhasDia, setLinhasDia] = useState<Lancamento[]>([]);
   const [totais, setTotais] = useState<Totais>(() => somar([]));
   const [porPeriodo, setPorPeriodo] = useState<Map<string, Totais>>(new Map());
@@ -786,14 +789,16 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   // Cadastros são secundários: se falharem, o Caixa continua com o que já
   // estava na tela e o erro vira aviso, sem bloquear lançamentos/totais.
   const carregarCadastros = useCallback(async (seq: number) => {
-    const [cats, pes] = await Promise.all([
+    const [cats, pes, funcs] = await Promise.all([
       tentarCarregar(listarCategorias()),
       tentarCarregar(listarPessoas()),
+      tentarCarregar(listarFuncionariosLoja()),
     ]);
     if (seq !== seqCarga.current) return null;
     if (cats.valor) setCategorias(cats.valor);
     if (pes.valor) setPessoas(pes.valor);
-    return primeiroErro(cats, pes);
+    if (funcs.valor) setFuncionariosLoja(funcs.valor);
+    return primeiroErro(cats, pes, funcs);
   }, []);
 
   const carregarPeriodo = useCallback(async (seq: number) => {
@@ -1019,12 +1024,12 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
             <button type="button" role="tab" aria-selected={visaoCaixa === 'lancamentos'}
               className={visaoCaixa === 'lancamentos' ? 'ativo' : ''}
               onClick={() => setVisaoCaixa('lancamentos')}>Caixa</button>
-            {eu.papel === 'admin' && <button type="button" role="tab" aria-selected={visaoCaixa === 'fisico'}
+            {(eu.papel === 'admin' || eu.papel === 'funcionario') && <button type="button" role="tab" aria-selected={visaoCaixa === 'fisico'}
               className={visaoCaixa === 'fisico' ? 'ativo' : ''}
               onClick={() => setVisaoCaixa('fisico')}>Caixa físico</button>}
           </div>
           <div key={visaoCaixa} className="subaba-conteudo">
-          {visaoCaixa === 'fisico' && eu.papel === 'admin' ? (
+          {visaoCaixa === 'fisico' && (eu.papel === 'admin' || eu.papel === 'funcionario') ? (
             <PainelCaixaFisico eu={eu} avisar={avisar} />
           ) : (
           <>
@@ -1047,7 +1052,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
               </div>
             </section>
 
-            {modo === 'dia' && <><SemanaAtual data={data} eu={eu} fechamentos={fechamentos} abrirDia={setData} /><NovoLancamento euId={eu.id} data={data} categorias={categorias.filter((c) => c.ativa)} aguardandoDados={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin')} bloqueado={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin') || (Boolean(fechamentoDia) && eu.papel !== 'admin') || !podeLancarNaData(data, eu.papel)} fechado={Boolean(fechamentoDia)} futuro={dataFutura(data)} foraDaSemana={!podeLancarNaData(data, eu.papel)} avisar={avisar} recarregar={() => recarregarTudo(false)} /></>}
+            {modo === 'dia' && <><SemanaAtual data={data} eu={eu} fechamentos={fechamentos} abrirDia={setData} /><NovoLancamento euId={eu.id} data={data} categorias={categorias.filter((c) => c.ativa)} funcionarios={funcionariosLoja.filter((f) => f.ativo)} mostrarSeletorFuncionario={eu.papel === 'funcionario'} aguardandoDados={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin')} bloqueado={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin') || (Boolean(fechamentoDia) && eu.papel !== 'admin') || !podeLancarNaData(data, eu.papel)} fechado={Boolean(fechamentoDia)} futuro={dataFutura(data)} foraDaSemana={!podeLancarNaData(data, eu.papel)} avisar={avisar} recarregar={() => recarregarTudo(false)} /></>}
             {periodoPronto ? <PainelTotais totais={totais} atualizando={atualizando} /> : erro ? <p className="aviso alerta" role="status">Totais indisponíveis para este período. Tente atualizar.</p> : <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Aguardando dados do período" />}
             {resumoPronto && metasProntas && eu.papel === 'admin' && <CartaoMeta titulo={modo === 'dia' ? 'Meta do dia' : modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual} descricao={metaDescricaoAtual} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
 
@@ -1277,12 +1282,15 @@ function VisualizadorComprovante({ lancamento, nomePessoa, fechar, avisar }: {
   );
 }
 
-function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fechado, futuro, foraDaSemana, avisar, recarregar }: { euId: string; data: string; categorias: Categoria[]; bloqueado: boolean; aguardandoDados?: boolean; fechado: boolean; futuro?: boolean; foraDaSemana?: boolean; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void> }) {
+function NovoLancamento({ euId, data, categorias, funcionarios, mostrarSeletorFuncionario, bloqueado, aguardandoDados, fechado, futuro, foraDaSemana, avisar, recarregar }: { euId: string; data: string; categorias: Categoria[]; funcionarios: FuncionarioLoja[]; mostrarSeletorFuncionario: boolean; bloqueado: boolean; aguardandoDados?: boolean; fechado: boolean; futuro?: boolean; foraDaSemana?: boolean; avisar: (t: string, erro?: boolean) => void; recarregar: () => Promise<void> }) {
   const [tipo, setTipo] = useState<Tipo>('entrada');
   const [valor, setValor] = useState('');
   const [forma, setForma] = useState<Forma>('pix');
   const [descricao, setDescricao] = useState('');
   const [categoriaId, setCategoriaId] = useState('');
+  const [funcionarioNome, setFuncionarioNome] = useState(() => {
+    try { return localStorage.getItem('funcionario-loja-nome') ?? ''; } catch { return ''; }
+  });
   const [parcelas, setParcelas] = useState('1');
   const [bandeira, setBandeira] = useState<Bandeira | ''>('');
   const [taxaManual, setTaxaManual] = useState('');
@@ -1304,6 +1312,15 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
   }, [categorias, categoriaId, tipo]);
 
   useEffect(() => { if (window.matchMedia('(pointer: fine)').matches) valorRef.current?.focus(); }, [data]);
+
+  // Seletor do PC loja: mantém o último funcionário escolhido neste aparelho;
+  // se ele sair da lista, volta para o primeiro funcionário ativo.
+  useEffect(() => {
+    if (!mostrarSeletorFuncionario || !funcionarios.length) return;
+    if (!funcionarios.some((f) => f.nome === funcionarioNome)) {
+      setFuncionarioNome(funcionarios[0].nome);
+    }
+  }, [funcionarios, funcionarioNome, mostrarSeletorFuncionario]);
 
   async function enviar(e: FormEvent) {
     e.preventDefault();
@@ -1333,6 +1350,7 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
         taxa_manual: desconto !== null,
         taxa_desconto_valor: desconto,
         descricao: descricao.trim(), categoria_id: categoriaId, criado_por: euId,
+        autor_nome: mostrarSeletorFuncionario && funcionarioNome ? funcionarioNome : null,
         // Dinheiro sem contagem de cédulas no lançamento: a conferência
         // das cédulas fica só na contagem do Caixa físico.
         dinheiro_sem_detalhamento: forma === 'dinheiro',
@@ -1345,7 +1363,7 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
         // chave idempotente confirma o original, sem inserir outra venda.
         try {
           const anterior = await supabase.from('lancamentos')
-            .select('id,data,tipo,valor,forma,parcelas,bandeira,taxa_manual,taxa_desconto_valor,descricao,categoria_id,criado_por')
+            .select('id,data,tipo,valor,forma,parcelas,bandeira,taxa_manual,taxa_desconto_valor,descricao,categoria_id,criado_por,autor_nome')
             .eq('client_id', campos.client_id).eq('criado_por', euId).maybeSingle();
           if (!anterior.error && anterior.data) {
             const l = anterior.data;
@@ -1354,7 +1372,8 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
               && (l.parcelas ?? null) === campos.parcelas && (l.bandeira ?? null) === campos.bandeira
               && Boolean(l.taxa_manual) === campos.taxa_manual
               && (l.taxa_desconto_valor == null ? null : Number(l.taxa_desconto_valor)) === campos.taxa_desconto_valor
-              && l.descricao === campos.descricao && l.categoria_id === campos.categoria_id;
+              && l.descricao === campos.descricao && l.categoria_id === campos.categoria_id
+              && (l.autor_nome ?? null) === campos.autor_nome;
             if (iguais) { lancamentoId = String(l.id); error = null; }
             else error = new Error('Este lançamento já foi registrado com dados diferentes. Confira o histórico antes de criar outro.');
           }
@@ -1416,6 +1435,7 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
         <label className="campo-forma"><span>Forma</span><select value={forma} disabled={bloqueado} onChange={(e) => setForma(e.target.value as Forma)}>{FORMAS.map((f) => <option key={f.valor} value={f.valor}>{f.rotulo}</option>)}</select></label>
         {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <label className="campo-bandeira"><span>Bandeira</span><select value={bandeira} disabled={bloqueado} onChange={(e) => setBandeira(e.target.value as Bandeira | '')}><option value="">Escolha…</option>{bandeirasOpcoes.map((b) => <option key={b.valor} value={b.valor}>{b.rotulo}</option>)}</select></label>}
         {forma === 'credito' && <label className="campo-parcelas"><span>Parcelas</span><input type="number" min="1" max="24" value={parcelas} disabled={bloqueado} onChange={(e) => setParcelas(e.target.value)} /></label>}
+        {mostrarSeletorFuncionario && funcionarios.length > 0 && <label className="campo-funcionario"><span>Quem está vendendo</span><select value={funcionarioNome} disabled={bloqueado} onChange={(e) => { setFuncionarioNome(e.target.value); try { localStorage.setItem('funcionario-loja-nome', e.target.value); } catch { /* aparelho sem storage */ } }}>{funcionarios.map((f) => <option key={f.id} value={f.nome}>{f.nome}</option>)}</select></label>}
         <label className="campo-descricao"><span>Descrição</span><input maxLength={200} placeholder="Ex.: venda balcão, fornecedor…" value={descricao} disabled={bloqueado} onChange={(e) => setDescricao(e.target.value)} /></label>
         <label className="campo-categoria"><span>Categoria</span><select value={categoriaId} disabled={bloqueado} onChange={(e) => { categoriaManualRef.current = true; setCategoriaId(e.target.value); }}>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
         {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <CampoTaxaManual valorVenda={parseValor(valor)} texto={taxaManual} aoMudar={setTaxaManual} disabled={bloqueado} />}
@@ -1543,7 +1563,7 @@ export function ListaLancamentos({ linhas, nomeCategoria, nomePessoa, eu, diasFe
               )}
             </td>
             <td data-rotulo="Categoria">{nomeCategoria(l.categoria_id)}</td>
-            <td data-rotulo="Quem lançou">{nomePessoa(l.criado_por)}{l.alterado_por && <small>por {nomePessoa(l.alterado_por)}</small>}</td>
+            <td data-rotulo="Quem lançou">{l.autor_nome || nomePessoa(l.criado_por)}{l.alterado_por && <small>por {nomePessoa(l.alterado_por)}</small>}</td>
             <td className="acoes-linha" data-rotulo="Ações">{podeAlterar && <><button onClick={() => setEditando(l)}>Editar</button><button className="perigo" onClick={() => void excluir(l)}>Excluir</button></>}</td>
           </tr>;
         })}</tbody>
