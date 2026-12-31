@@ -2156,3 +2156,25 @@ html { overflow-anchor: none; }
   .metas-meses { gap: 9px; }
   .meta-mes-tile { padding: 10px; }
 }
+
+/* Cabeçalho desktop: espaços e pílula ativa menores para caber a navegação
+   inteira (Caixa não some) mesmo com a Área do Administrador visível. */
+@media (min-width: 761px) {
+  .topo-interno { gap: 14px; padding: 10px 16px; }
+  .marca.compacta .marca-logo { width: 164px; }
+  .nav-principal { gap: 2px; padding: 3px; flex: 0 1 auto; min-width: 0; }
+  .nav-principal button {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: .92rem;
+    white-space: nowrap;
+  }
+  .usuario { gap: 8px; }
+  .usuario .botao { padding-inline: 12px; }
+}
+@media (min-width: 761px) and (max-width: 1180px) {
+  .topo-interno { gap: 10px; padding-inline: 12px; }
+  .marca.compacta .marca-logo { width: 142px; }
+  .nav-principal button { padding-inline: 8px; font-size: .88rem; }
+  .usuario > span { display: none; }
+}
