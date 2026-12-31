@@ -67,13 +67,13 @@ describe('administrador máximo sem e-mail no código', () => {
     expect(migrationP0Fonte).toContain('drop trigger if exists confirmar_email_automatico on auth.users');
     expect(migrationP0Fonte).not.toMatch(/[a-z0-9._%+-]+@(gmail|googlemail)\.com/i);
   });
-  it('cadastro novo não nasce confirmado: sem trigger e config exige confirmação', () => {
+  it('cadastro sem link de confirmação: aprovação só do administrador', () => {
     expect(migrationEmailFonte).toContain('drop trigger if exists confirmar_email_automatico on auth.users');
     expect(migrationEmailFonte).not.toContain('create trigger confirmar_email_automatico');
     expect(migrationEmailFonte).not.toContain('email_confirmed_at :=');
-    expect(configTomlFonte).toContain('enable_confirmations = true');
-    expect(appFonte).toContain('Confirme seu e-mail pelo link');
-    expect(appFonte).not.toContain('Sem link de confirmação');
+    expect(configTomlFonte).toContain('enable_confirmations = false');
+    expect(appFonte).toContain('Sem link de confirmação');
+    expect(appFonte).not.toContain('Confirme seu e-mail pelo link');
   });
 });
 

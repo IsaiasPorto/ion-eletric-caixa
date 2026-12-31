@@ -82,9 +82,10 @@ single_session_per_user = false
 enable_signup = true
 # P0: cadastro novo confirma o e-mail (prova de posse). Sem auto-confirmação
 # por trigger (removido na migration 202612211600). Confirmar no painel que
-# "Confirm email" está ligado (mailer_autoconfirm = false).
+# "Confirm email" desligado por decisão de 2026-12-31 (mailer_autoconfirm = true):
+# a comprovação de conta nova é só a aprovação do administrador, sem link.
 double_confirm_changes = true
-enable_confirmations = true
+enable_confirmations = false
 secure_password_change = true
 max_frequency = "60s"
 otp_length = 6

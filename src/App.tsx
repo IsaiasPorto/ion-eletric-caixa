@@ -232,7 +232,7 @@ function periodoDoModo(modo: Modo, data: string): { inicio: string; fim: string;
 function mensagemAuth(e: unknown): string {
   const m = e instanceof Error ? e.message : '';
   if (/invalid login/i.test(m)) return 'E-mail ou senha incorretos.';
-  if (/not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link que enviamos e depois aguarde a liberação do administrador.';
+  if (/not confirmed/i.test(m)) return 'Sua conta ainda aguarda a aprovação do administrador. Assim que ele aprovar, entre com seu e-mail e senha.';
   if (/already registered|already exists/i.test(m)) return 'Este e-mail já tem conta. Use Entrar ou recupere a senha.';
   if (/password/i.test(m) && /least|short|weak/i.test(m)) return 'A senha precisa ter pelo menos 8 caracteres.';
   if (/rate limit|too many/i.test(m)) return 'Muitas tentativas. Aguarde alguns minutos e tente de novo.';
@@ -483,9 +483,9 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
     setPendente(true); setAviso(null);
     try {
       if (modo === 'criar') {
-        // Cadastro novo confirma o e-mail pelo link (prova de posse da caixa
-        // postal) e ainda aguarda a aprovação do administrador, que libera
-        // em Configurações → Contas com e-mail. Nada nasce confirmado.
+        // Cadastro novo não confirma e-mail por link (decisão de 2026-12-31):
+        // a comprovação é só a aprovação do administrador, que libera em
+        // Configurações → Contas com e-mail. Sem aprovação, nada do caixa abre.
         await encerrarDispositivoAtivo();
         const { data, error } = await supabase.auth.signUp({
           email: emailLimpo,
@@ -498,7 +498,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
         if (error) throw error;
         lembrarEmail(emailLimpo);
         if (!data.session) {
-          setAviso('Conta criada. Confirme seu e-mail pelo link que enviamos (veja também o spam) e aguarde o administrador aprovar seu acesso; depois, entre com seu e-mail e senha.');
+          setAviso('Conta criada. Agora é só aguardar o administrador aprovar seu acesso; depois, entre com seu e-mail e senha.');
           setModo('entrar');
           return;
         }
@@ -569,7 +569,7 @@ function Auth({ avisar }: { avisar: (t: string, erro?: boolean) => void }) {
             )}
             {modo !== 'recuperar' && <label>Senha<input type="password" autoComplete="current-password" value={senha} onChange={(e) => setSenha(e.target.value)} placeholder="Mínimo de 8 caracteres" autoFocus={mostrarBonequinho} /></label>}
             <button className="botao primario grande" disabled={pendente}>{pendente ? 'Aguarde…' : modo === 'recuperar' ? 'Enviar link de recuperação' : modo === 'criar' ? 'Criar conta e aguardar aprovação' : 'Entrar'}</button>
-            {modo === 'criar' && <p className="nota">Você confirma o e-mail pelo link que enviamos e depois o administrador aprova seu acesso.</p>}
+            {modo === 'criar' && <p className="nota">Sem link de confirmação: depois de criar a conta, o administrador aprova seu acesso e você entra com e-mail e senha.</p>}
             {mostrarBonequinho && (
               <button type="button" className="botao fantasma" onClick={trocarDeConta}>Usar outro e-mail</button>
             )}
