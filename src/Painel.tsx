@@ -50,7 +50,7 @@ export function PainelTotais({ totais, atualizando }: { totais: Totais; atualiza
   );
 }
 
-export function CartaoMeta({ titulo, entradasSite, valoresAnteriores, meta, admin, abrirConfig }: { titulo: string; entradasSite: number; valoresAnteriores: number; meta?: number; admin: boolean; abrirConfig: () => void }) {
+export function CartaoMeta({ titulo, entradasSite, valoresAnteriores, meta, descricao, admin, abrirConfig }: { titulo: string; entradasSite: number; valoresAnteriores: number; meta?: number | null; descricao?: string; admin: boolean; abrirConfig: () => void }) {
   const totalConsiderado = entradasSite + valoresAnteriores;
   const detalhe = (
     <div className="meta-detalhe" aria-label="Composição do total considerado para a meta">
@@ -59,11 +59,11 @@ export function CartaoMeta({ titulo, entradasSite, valoresAnteriores, meta, admi
       <span>Total considerado<strong><ValorBRL valor={totalConsiderado} /></strong></span>
     </div>
   );
-  if (!meta) return <section className="cartao meta"><div className="meta-cabecalho"><div><p className="sobretitulo">{titulo} · entradas brutas</p><h2><ValorBRL valor={totalConsiderado} /> <span>considerados</span></h2></div></div>{detalhe}<p>Nenhuma meta cadastrada para este período.</p>{admin && <div className="acoes"><button className="botao secundario" onClick={abrirConfig}>Cadastrar meta ou valores anteriores</button></div>}</section>;
+  if (!meta) return <section className="cartao meta"><div className="meta-cabecalho"><div><p className="sobretitulo">{titulo} · entradas brutas</p><h2><ValorBRL valor={totalConsiderado} /> <span>considerados</span></h2></div></div>{detalhe}<p>{descricao ?? 'Nenhuma meta cadastrada para este período.'}</p>{admin && <div className="acoes"><button className="botao secundario" onClick={abrirConfig}>Cadastrar meta ou valores anteriores</button></div>}</section>;
   const p = progressoMetaComAnteriores(entradasSite, valoresAnteriores, meta);
   const larguraSite = Math.min(100, (entradasSite / meta) * 100);
   const larguraAnteriores = Math.min(100 - larguraSite, (valoresAnteriores / meta) * 100);
-  return <section className="cartao meta"><div className="meta-cabecalho"><div><p className="sobretitulo">{titulo} · entradas brutas</p><h2><ValorBRL valor={p.totalConsiderado} /> <span>de {formatarBRL(meta)}</span></h2></div><strong className={p.atingida ? 'meta-ok' : ''}><ValorPercentual valor={p.percentual} /></strong></div><div className="barra-progresso barra-progresso-segmentada" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, p.percentual))} aria-label={`Meta ${p.percentual.toFixed(1)} por cento: ${formatarBRL(entradasSite)} no site e ${formatarBRL(valoresAnteriores)} de valores anteriores`}><span className="segmento-site" style={{ width: `${larguraSite}%` }} /><span className="segmento-anteriores" style={{ width: `${larguraAnteriores}%` }} /></div>{detalhe}<p>{p.atingida ? 'Meta atingida. 🎉' : <>Faltam <ValorBRL valor={p.restante} /> para atingir a meta.</>}</p></section>;
+  return <section className="cartao meta"><div className="meta-cabecalho"><div><p className="sobretitulo">{titulo} · entradas brutas</p><h2><ValorBRL valor={p.totalConsiderado} /> <span>de {formatarBRL(meta)}</span></h2></div><strong className={p.atingida ? 'meta-ok' : ''}><ValorPercentual valor={p.percentual} /></strong></div><div className="barra-progresso barra-progresso-segmentada" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(100, p.percentual))} aria-label={`Meta ${p.percentual.toFixed(1)} por cento: ${formatarBRL(entradasSite)} no site e ${formatarBRL(valoresAnteriores)} de valores anteriores`}><span className="segmento-site" style={{ width: `${larguraSite}%` }} /><span className="segmento-anteriores" style={{ width: `${larguraAnteriores}%` }} /></div>{detalhe}<p>{p.atingida ? 'Meta atingida. 🎉' : <>Faltam <ValorBRL valor={p.restante} /> para atingir a meta.</>}</p>{descricao && <p className="nota">{descricao}</p>}</section>;
 }
 
 

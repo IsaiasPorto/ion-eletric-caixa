@@ -182,7 +182,7 @@ export function gerarXlsxPowerBI(
         ['Lançamentos', resumo.qtd, 'Quantidade de registros no período.'],
         ['Ticket médio de entrada', resumo.ticketMedioEntrada, 'Entradas divididas pela quantidade de entradas.'],
         ['Melhor dia em entradas', resumo.melhorDia ? formatarData(resumo.melhorDia.data) : '—', resumo.melhorDia ? formatarBRL(resumo.melhorDia.entradas) : 'Sem entradas no período.'],
-        ['Meta do período', resumo.meta ?? 'Sem meta', resumo.meta ? `${resumo.metaPercentual.toFixed(1)}% atingido; faltam ${formatarBRL(resumo.metaRestante)}.` : 'Cadastre uma meta para acompanhar.'],
+        ['Meta do período', resumo.meta ?? 'Sem meta', resumo.meta ? `${resumo.metaPercentual.toFixed(1)}% atingido; faltam ${formatarBRL(resumo.metaRestante)}. ${resumo.metaDescricao}` : resumo.metaDescricao],
         ...resumo.porForma.map((f) => [`Entradas · ${f.rotulo}`, f.entradas, `${f.participacaoEntradas.toFixed(1)}% das entradas.`]),
       ],
     },
@@ -508,7 +508,7 @@ function tabelaResumoPdf(pdf: Pdf, dados: DadosPdfRelatorio, x: number, y: numbe
     ['Saídas', formatarBRL(r.saidas), `${r.qtdSaidas} saída(s) · ${r.qtdSaidasComComprovante} com comprovante`],
     ['Saldo lançamentos', formatarBRL(r.saldo), r.saldo >= 0 ? 'Sobrou no período' : 'Saiu mais do que entrou'],
     ['Ticket médio', formatarBRL(r.ticketMedioEntrada), 'Média por entrada no site'],
-    ['Meta', r.meta ? formatarBRL(r.meta) : 'Sem meta', r.meta ? `${r.metaPercentual.toFixed(1)}% · faltam ${formatarBRL(r.metaRestante)}` : 'Cadastre para acompanhar'],
+    ['Meta', r.meta ? formatarBRL(r.meta) : 'Sem meta', r.meta ? `${r.metaPercentual.toFixed(1)}% · faltam ${formatarBRL(r.metaRestante)} · ${r.metaDescricao}` : r.metaDescricao],
   ];
   const colunas = [150, 130, w - 316];
   linhas.forEach((linha, i) => {
@@ -588,7 +588,7 @@ export function gerarPdfRelatorio(dados: DadosPdfRelatorio): Blob {
     );
   } else {
     pdf.texto('Sem meta', 578, 478, 30, 'F3', BRANCO);
-    pdf.textoQuebrado('Cadastre uma meta mensal ou anual para acompanhar o progresso aqui.', 578, 510, 202, 9, 'F1', [0.941, 0.898, 0.824], 12);
+    pdf.textoQuebrado(r.metaDescricao, 578, 510, 202, 9, 'F1', [0.941, 0.898, 0.824], 12);
   }
   pdf.textoQuebrado('Melhor dia em entradas: ' + (r.melhorDia ? `${formatarData(r.melhorDia.data)} · ${formatarBRL(r.melhorDia.entradas)}` : 'sem entradas no período.'), 578, 570, 202, 8.5, 'F1', [0.941, 0.898, 0.824], 11);
 

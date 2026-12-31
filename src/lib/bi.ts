@@ -16,6 +16,7 @@ import {
   type VendaAnteriorLike,
 } from './caixa';
 import type { Lancamento, Meta } from './dados';
+import { descricaoMetaPeriodo, metaDoPeriodo } from './metas';
 import type { ResumoCaixaFisicoRelatorio } from './caixaFisico';
 
 export type PresetPeriodo = 'dia' | 'semana' | 'mes' | 'ano' | 'personalizado';
@@ -67,6 +68,8 @@ export interface ResumoBI {
   ticketMedioEntrada: number;
   melhorDia: { data: string; entradas: number; saldo: number; qtd: number } | null;
   meta: number | null;
+  /** Como a meta do período foi projetada (diária/semanal/mensal/anual). */
+  metaDescricao: string;
   metaPercentual: number;
   metaRestante: number;
   metaAtingida: boolean;
@@ -142,49 +145,6 @@ function somarGrupo(g: GrupoBI & { entradasC: number; saidasC: number }, l: Lanc
   if (l.tipo === 'entrada') g.entradasC += centavos(l.valor);
   else g.saidasC += centavos(l.valor);
   g.qtd += 1;
-}
-
-function metaDoPeriodo(inicio: string, fim: string, metas: Meta[]): number | null {
-  const pi = partesData(inicio);
-  const pf = partesData(fim);
-  const mensalExata = inicio === inicioMes(inicio) && fim === fimMes(inicio) && pi.ano === pf.ano && pi.mes === pf.mes;
-  if (mensalExata) {
-    const mensal = metas.find((m) => m.ano === pi.ano && m.mes === pi.mes)?.valor;
-    if (mensal !== undefined) return mensal;
-    const anual = metas.find((m) => m.ano === pi.ano && m.mes === 0)?.valor;
-    return anual !== undefined ? Math.round((anual / 12) * 100) / 100 : null;
-  }
-  const anualExata = inicio === `${pi.ano}-01-01` && fim === `${pi.ano}-12-31`;
-  if (anualExata) {
-    const anual = metas.find((m) => m.ano === pi.ano && m.mes === 0)?.valor;
-    if (anual !== undefined) return anual;
-    const mensais = metas.filter((m) => m.ano === pi.ano && m.mes >= 1 && m.mes <= 12);
-    return mensais.length === 12 ? Math.round(mensais.reduce((a, m) => a + m.valor, 0) * 100) / 100 : null;
-  }
-
-  let total = 0;
-  let mesesCobertos = 0;
-  let mesesTotal = 0;
-  let cursor = inicioMes(inicio);
-  while (cursor <= fim) {
-    const p = partesData(cursor);
-    const metaMes = metas.find((m) => m.ano === p.ano && m.mes === p.mes)?.valor;
-    const metaAno = metas.find((m) => m.ano === p.ano && m.mes === 0)?.valor;
-    const base = metaMes ?? (metaAno ? metaAno / 12 : undefined);
-    mesesTotal += 1;
-    if (base !== undefined) {
-      mesesCobertos += 1;
-      const iniMes = inicioMes(cursor);
-      const fimDoMes = fimMes(cursor);
-      const ini = inicio > iniMes ? inicio : iniMes;
-      const fimTrecho = fim < fimDoMes ? fim : fimDoMes;
-      const diasTrecho = diasEntre(ini, fimTrecho) + 1;
-      const diasMes = diasEntre(iniMes, fimDoMes) + 1;
-      total += base * (diasTrecho / diasMes);
-    }
-    cursor = somarDias(fimMes(cursor), 1);
-  }
-  return mesesTotal > 0 && mesesCobertos === mesesTotal ? Math.round(total * 100) / 100 : null;
 }
 
 export function calcularBI(
@@ -357,6 +317,7 @@ export function calcularBI(
     ticketMedioEntrada: qtdEntradas ? reais(Math.round(entradasC / qtdEntradas)) : 0,
     melhorDia: melhor,
     meta,
+    metaDescricao: descricaoMetaPeriodo(periodo.inicio, periodo.fim, metas),
     metaPercentual: progresso.percentual,
     metaRestante: progresso.restante,
     metaAtingida: progresso.atingida,

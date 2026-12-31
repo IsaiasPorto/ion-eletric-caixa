@@ -2135,3 +2135,24 @@ html { overflow-anchor: none; }
   .vendas-anteriores-form { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
 }
 
+
+/* Metas mensais e projeção diária/semanal/anual */
+.metas-ano-seletor { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; margin: 14px 0; }
+.metas-ano-seletor label { display: grid; gap: 6px; font-weight: 650; }
+.metas-meses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.meta-mes-tile {
+  display: grid; gap: 7px; align-content: start;
+  border: 1px solid #eadfc8; border-radius: 14px; padding: 13px;
+  background: #fffdf8; min-width: 0;
+}
+.meta-mes-tile > span { font-weight: 750; color: var(--petroleo); }
+.meta-mes-tile input { width: 100%; min-width: 0; box-sizing: border-box; }
+.meta-mes-tile small { color: var(--muted); line-height: 1.45; }
+.metas-acoes { align-items: center; margin-top: 16px; }
+@media (max-width: 900px) {
+  .metas-meses { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .metas-meses { gap: 9px; }
+  .meta-mes-tile { padding: 10px; }
+}

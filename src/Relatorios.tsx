@@ -641,7 +641,7 @@ export default function Relatorios({ categorias, pessoas, nomeCategoria, nomePes
                   <tr><td>Saldo dos lançamentos</td><td className="numero valor"><ValorBRL valor={resumo.saldo} /></td><td>{resumo.saldo >= 0 ? 'Sobrou no período' : 'Saiu mais do que entrou'}</td></tr>
                   <tr><td>Ticket médio de entrada</td><td className="numero valor"><ValorBRL valor={resumo.ticketMedioEntrada} /></td><td>Média de cada entrada no site</td></tr>
                   <tr><td>Melhor dia</td><td className="numero valor">{resumo.melhorDia ? formatarData(resumo.melhorDia.data) : '—'}</td><td>{resumo.melhorDia ? formatarBRL(resumo.melhorDia.entradas) : 'Sem entradas'}</td></tr>
-                  <tr><td>Meta</td><td className="numero valor">{resumo.meta ? formatarBRL(resumo.meta) : 'Sem meta'}</td><td>{resumo.meta ? `${resumo.metaPercentual.toFixed(1)}% · faltam ${formatarBRL(resumo.metaRestante)}` : 'Cadastre uma meta para acompanhar'}</td></tr>
+                  <tr><td>Meta</td><td className="numero valor">{resumo.meta ? formatarBRL(resumo.meta) : 'Sem meta'}</td><td>{resumo.meta ? `${resumo.metaPercentual.toFixed(1)}% · faltam ${formatarBRL(resumo.metaRestante)} · ${resumo.metaDescricao}` : resumo.metaDescricao}</td></tr>
                   {resumo.porForma.map((f) => (
                     <tr key={f.chave}><td>Entradas · {f.rotulo}</td><td className="numero valor"><ValorBRL valor={f.entradas} /></td><td>{f.participacaoEntradas.toFixed(1)}% das entradas</td></tr>
                   ))}
@@ -1227,12 +1227,12 @@ function CartaoMetaBI({ resumo }: { resumo: ReturnType<typeof calcularBI> }) {
             <span>Total p/ meta<strong><ValorBRL valor={resumo.entradasConsideradas} /></strong></span>
           </div>
           <p>{resumo.metaAtingida ? <>Meta de {formatarBRL(resumo.meta)} atingida.</> : <>Faltam <ValorBRL valor={resumo.metaRestante} /> para a meta de {formatarBRL(resumo.meta)}.</>}</p>
-          <p className="nota">A meta soma as entradas brutas do site{resumo.valoresAnteriores > 0 ? ' + valores anteriores' : ''}, sem descontar saídas. Saldo e ticket continuam só dos lançamentos.</p>
+          <p className="nota">{resumo.metaDescricao} A meta soma as entradas brutas do site{resumo.valoresAnteriores > 0 ? ' + valores anteriores' : ''}, sem descontar saídas. Saldo e ticket continuam só dos lançamentos.</p>
         </>
       ) : (
         <>
           <strong className="bi-meta-percentual">Sem meta</strong>
-          <p>Cadastre uma meta mensal ou anual em Configurações para acompanhar o progresso aqui e no PDF.</p>
+          <p>{resumo.metaDescricao} Cadastre as metas mensais em Configurações: diária e semanal são projetadas da meta do mês, e a anual é a soma dos 12 meses.</p>
         </>
       )}
     </section>

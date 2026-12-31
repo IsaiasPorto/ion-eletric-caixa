@@ -10,6 +10,7 @@ import {
   traduzirErro,
 } from './lib/caixa';
 import {
+  listarMetas,
   listarVendasAnteriores,
   salvarVendaAnterior,
   adminsMaximosEntre,
@@ -23,6 +24,7 @@ import {
   type VendaAnterior,
 } from './lib/dados';
 import { supabase } from './lib/supabase';
+import { mesesMetaConfigurados, projecaoMetaMes, somaMetasMensais } from './lib/metas';
 import { ValorBRL } from './lib/valorAnimado';
 import { Carrossel } from './lib/Carrossel';
 import {
@@ -303,8 +305,12 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
   const admin = eu.papel === 'admin';
   const [nome, setNome] = useState(eu.nome);
   useEffect(() => { setNome(eu.nome); }, [eu.nome]);
-  const [metaMes, setMetaMes] = useState('');
-  const [metaAno, setMetaAno] = useState('');
+  // Metas por mês, inclusive meses futuros: em dezembro já abre no ano
+  // seguinte para deixar janeiro configurado antes da virada.
+  const [anoMetas, setAnoMetas] = useState(mes === 12 ? ano + 1 : ano);
+  const [metasAnoLista, setMetasAnoLista] = useState<Meta[]>([]);
+  const [valoresMetas, setValoresMetas] = useState<Record<number, string>>({});
+  const [carregandoMetasAno, setCarregandoMetasAno] = useState(false);
   const [referenciaAnterior, setReferenciaAnterior] = useState(`${ano}-${String(mes).padStart(2, '0')}`);
   const [valorAnterior, setValorAnterior] = useState('');
   const [listaAnteriores, setListaAnteriores] = useState<VendaAnterior[]>(vendasAnteriores);
@@ -317,7 +323,7 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
   const [idsAdminMaximo, setIdsAdminMaximo] = useState<Set<string>>(
     () => new Set(eu.adminMaximo ? [eu.id] : []));
   const [erroSolicitacoes, setErroSolicitacoes] = useState<string | null>(null);
-  const metaSujoRef = useRef<{ mes: boolean; ano: boolean }>({ mes: false, ano: false });
+  const metasEditadasRef = useRef<Set<number>>(new Set());
   const carregarSolicitacoes = useCallback(async () => {
     if (!admin) return;
     try { setSolicitacoes(await listarSolicitacoesDispositivo()); setErroSolicitacoes(null); }
@@ -344,11 +350,30 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
   }, [carregarSolicitacoes]);
 
   useEffect(() => {
-    const mm = metas.find((m) => m.mes === mes);
-    const ma = metas.find((m) => m.mes === 0);
-    if (!metaSujoRef.current.mes) setMetaMes(mm ? String(mm.valor).replace('.', ',') : '');
-    if (!metaSujoRef.current.ano) setMetaAno(ma ? String(ma.valor).replace('.', ',') : '');
-  }, [metas, mes]);
+    let ativo = true;
+    if (anoMetas === ano) { setMetasAnoLista(metas); return; }
+    setCarregandoMetasAno(true);
+    listarMetas(anoMetas)
+      .then((lista) => { if (ativo) setMetasAnoLista(lista); })
+      .catch((e) => { if (ativo) avisar(traduzirErro(e), true); })
+      .finally(() => { if (ativo) setCarregandoMetasAno(false); });
+    return () => { ativo = false; };
+  }, [ano, anoMetas, avisar, metas]);
+
+  useEffect(() => {
+    setValoresMetas((anteriores) => {
+      const proximos: Record<number, string> = {};
+      for (let m = 1; m <= 12; m += 1) {
+        if (metasEditadasRef.current.has(m) && anteriores[m] !== undefined) {
+          proximos[m] = anteriores[m];
+        } else {
+          const existente = metasAnoLista.find((x) => x.ano === anoMetas && x.mes === m);
+          proximos[m] = existente ? String(existente.valor).replace('.', ',') : '';
+        }
+      }
+      return proximos;
+    });
+  }, [anoMetas, metasAnoLista]);
 
   // Referência segue o mês aberto no Caixa até o admin escolher outra.
   useEffect(() => {
@@ -381,16 +406,66 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
     else { avisar(sucesso); await recarregar(); }
   }
 
-  async function salvarMeta(mesMeta: number, texto: string) {
-    const valor = parseValor(texto);
-    if (!valor || valor <= 0) return avisar('Informe uma meta maior que zero.', true);
-    metaSujoRef.current[mesMeta === 0 ? 'ano' : 'mes'] = false;
-    await acao(`meta-${mesMeta}`, () => supabase.from('metas').upsert({ ano, mes: mesMeta, valor, atualizado_por: eu.id, atualizado_em: new Date().toISOString() }, { onConflict: 'ano,mes' }), 'Meta salva.');
+  async function recarregarMetasAno() {
+    if (anoMetas !== ano) {
+      const lista = await listarMetas(anoMetas).catch(() => metasAnoLista);
+      setMetasAnoLista(lista);
+    }
+    await recarregar();
   }
 
-  async function excluirMeta(mesMeta: number) {
-    if (!window.confirm('Excluir esta meta?')) return;
-    await acao(`meta-excluir-${mesMeta}`, () => supabase.from('metas').delete().eq('ano', ano).eq('mes', mesMeta), 'Meta excluída.');
+  async function salvarMetasAno() {
+    const preenchidas: { mes: number; valor: number }[] = [];
+    const apagar: number[] = [];
+    for (let m = 1; m <= 12; m += 1) {
+      const texto = (valoresMetas[m] ?? '').trim();
+      if (!texto) {
+        if (metasAnoLista.some((x) => x.ano === anoMetas && x.mes === m)) apagar.push(m);
+        continue;
+      }
+      const valor = parseValor(texto);
+      if (!valor || valor <= 0) return avisar(`Meta de ${nomeMes(m)}: informe um valor maior que zero ou deixe em branco.`, true);
+      preenchidas.push({ mes: m, valor });
+    }
+    setPendente('metas-ano');
+    try {
+      if (preenchidas.length) {
+        const { error } = await supabase.from('metas').upsert(
+          preenchidas.map(({ mes: m, valor }) => ({
+            ano: anoMetas, mes: m, valor,
+            atualizado_por: eu.id, atualizado_em: new Date().toISOString(),
+          })),
+          { onConflict: 'ano,mes' },
+        );
+        if (error) throw error;
+      }
+      if (apagar.length) {
+        const { error } = await supabase.from('metas').delete().eq('ano', anoMetas).in('mes', apagar);
+        if (error) throw error;
+      }
+      metasEditadasRef.current.clear();
+      await recarregarMetasAno();
+      avisar(`Metas de ${anoMetas} salvas. Diária e semanal projetadas da meta de cada mês; anual é a soma dos 12 meses.`);
+    } catch (e) {
+      avisar(traduzirErro(e), true);
+    } finally {
+      setPendente(null);
+    }
+  }
+
+  async function excluirMetaAnualAntiga() {
+    if (!window.confirm(`Excluir a meta anual antiga de ${anoMetas}? As metas mensais não são apagadas.`)) return;
+    setPendente('meta-anual-antiga');
+    try {
+      const { error } = await supabase.from('metas').delete().eq('ano', anoMetas).eq('mes', 0);
+      if (error) throw error;
+      await recarregarMetasAno();
+      avisar('Meta anual antiga excluída.');
+    } catch (e) {
+      avisar(traduzirErro(e), true);
+    } finally {
+      setPendente(null);
+    }
   }
 
   async function salvarAnterior() {
@@ -528,16 +603,60 @@ export function Configuracoes({ eu, categorias, pessoas, metas, vendasAnteriores
         <div className="metas-resumo">{listaAnteriores.length ? listaAnteriores.map((v) => <p key={`${v.ano}-${v.mes}`}><span>{nomeMes(v.mes)} de {v.ano}</span><strong>{formatarBRL(v.valor)}</strong></p>) : <p>Nenhum valor anterior configurado para {anoAnterior}.</p>}</div>
       </section>
 
-      <section className="cartao config-cartao">
-        <h2>Metas de {ano}</h2>
-        <p className="subtitulo">Calculadas sobre as <strong>entradas brutas</strong>, sem descontar saídas.</p>
-        <div className="formulario">
-          <label>Meta de {nomeMes(mes)}<div className="campo-com-botao"><input inputMode="decimal" placeholder="Ex.: 80.000,00" value={metaMes} onChange={(e) => { metaSujoRef.current.mes = true; setMetaMes(e.target.value); }} /><button className="botao primario" onClick={() => void salvarMeta(mes, metaMes)}>Salvar</button></div></label>
-          {metas.some((m) => m.mes === mes) && <button className="botao fantasma perigo-texto alinhar-esquerda" onClick={() => void excluirMeta(mes)}>Excluir meta do mês</button>}
-          <label>Meta anual<div className="campo-com-botao"><input inputMode="decimal" placeholder="Ex.: 900.000,00" value={metaAno} onChange={(e) => { metaSujoRef.current.ano = true; setMetaAno(e.target.value); }} /><button className="botao primario" onClick={() => void salvarMeta(0, metaAno)}>Salvar</button></div></label>
-          {metas.some((m) => m.mes === 0) && <button className="botao fantasma perigo-texto alinhar-esquerda" onClick={() => void excluirMeta(0)}>Excluir meta anual</button>}
+      <section className="cartao config-cartao largo-config metas-card">
+        <h2>Metas mensais e projeção</h2>
+        <p className="subtitulo">Configure a meta de cada mês, inclusive meses futuros como janeiro do ano que vem. A <strong>meta diária</strong> é a meta do mês dividida pelos dias de funcionamento (segunda a sábado), a <strong>semanal</strong> soma as metas diárias da semana da loja, a <strong>mensal</strong> é o valor do mês e a <strong>anual</strong> é a soma dos 12 meses. Tudo sobre as <strong>entradas brutas</strong>, sem descontar saídas.</p>
+        <div className="metas-ano-seletor">
+          <label>Ano das metas
+            <select value={anoMetas} onChange={(e) => { metasEditadasRef.current.clear(); setAnoMetas(Number(e.target.value)); }} aria-label="Ano das metas">
+              {Array.from(new Set([ano - 1, ano, ano + 1, ano + 2, anoMetas])).sort((a, b) => a - b).map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </label>
+          {carregandoMetasAno && <span className="nota">Carregando metas de {anoMetas}…</span>}
         </div>
-        <div className="metas-resumo">{metas.length ? metas.map((m) => <p key={m.mes}><span>{m.mes === 0 ? 'Ano' : nomeMes(m.mes)}</span><strong>{formatarBRL(m.valor)}</strong></p>) : <p>Nenhuma meta cadastrada para {ano}.</p>}</div>
+        <div className="metas-meses">
+          {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
+            const texto = valoresMetas[m] ?? '';
+            const valor = parseValor(texto);
+            const projecao = valor && valor > 0 ? projecaoMetaMes(valor, anoMetas, m) : null;
+            return (
+              <label key={m} className="meta-mes-tile">
+                <span>{nomeMes(m)} de {anoMetas}</span>
+                <input inputMode="decimal" placeholder="Meta do mês (R$)" value={texto}
+                  aria-label={`Meta de ${nomeMes(m)} de ${anoMetas}`}
+                  onChange={(e) => { metasEditadasRef.current.add(m); setValoresMetas((v) => ({ ...v, [m]: e.target.value })); }} />
+                <small>{projecao
+                  ? <>Dia <strong>{formatarBRL(projecao.diaria)}</strong> · Semana cheia <strong>{formatarBRL(projecao.semanal)}</strong> · {projecao.diasFuncionamento} dias de funcionamento</>
+                  : 'Sem meta neste mês'}</small>
+              </label>
+            );
+          })}
+        </div>
+        <div className="acoes metas-acoes">
+          <button className="botao primario" disabled={pendente === 'metas-ano' || carregandoMetasAno} onClick={() => void salvarMetasAno()}>
+            {pendente === 'metas-ano' ? 'Salvando…' : `Salvar metas de ${anoMetas}`}
+          </button>
+          <span className="nota">Mês em branco fica sem meta; apagar o valor e salvar remove a meta daquele mês.</span>
+        </div>
+        {(() => {
+          const configurados = mesesMetaConfigurados(metasAnoLista, anoMetas);
+          const soma = somaMetasMensais(metasAnoLista, anoMetas);
+          const anualAntiga = metasAnoLista.find((m) => m.ano === anoMetas && m.mes === 0);
+          return (
+            <div className="metas-resumo">
+              <p><span>Meses configurados em {anoMetas}</span><strong>{configurados} de 12</strong></p>
+              <p><span>{configurados === 12 ? `Meta anual de ${anoMetas} (soma dos 12 meses)` : `Soma dos meses configurados de ${anoMetas}`}</span><strong>{formatarBRL(soma)}</strong></p>
+              {configurados < 12 && <p><span>Meta anual completa</span><strong>faltam {12 - configurados} {12 - configurados === 1 ? 'mês' : 'meses'}</strong></p>}
+              {anualAntiga && (
+                <p>
+                  <span>Meta anual antiga de {anoMetas} (vale só enquanto os 12 meses não estiverem configurados)</span>
+                  <strong>{formatarBRL(anualAntiga.valor)}</strong>
+                  <button className="botao fantasma pequeno perigo-texto" disabled={pendente === 'meta-anual-antiga'} onClick={() => void excluirMetaAnualAntiga()}>Excluir</button>
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       <section className="cartao config-cartao">

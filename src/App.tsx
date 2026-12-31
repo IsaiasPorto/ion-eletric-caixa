@@ -64,6 +64,7 @@ import {
   type VendaAnterior,
 } from './lib/dados';
 import { supabase, supabaseConfigurado } from './lib/supabase';
+import { descricaoMetaPeriodo, metaDoPeriodo } from './lib/metas';
 import { confirmarMutacao } from './lib/paginacao';
 import {
   ACEITE_COMPROVANTE,
@@ -973,7 +974,8 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
   }
 
   const fechamentoDia = periodoPronto ? fechamentos.find((f) => f.data === data) : undefined;
-  const metaAtual = metas.find((m) => m.mes === (modo === 'ano' ? 0 : mes));
+  const metaAtual = metaDoPeriodo(periodo.inicio, periodo.fim, metas);
+  const metaDescricaoAtual = descricaoMetaPeriodo(periodo.inicio, periodo.fim, metas);
 
   return (
     <div className="app">
@@ -1053,7 +1055,7 @@ function AreaLogada({ eu, recarregarEu, avisar }: { eu: Eu; recarregarEu: () => 
 
             {modo === 'dia' && <><SemanaAtual data={data} eu={eu} fechamentos={fechamentos} abrirDia={setData} /><NovoLancamento euId={eu.id} data={data} categorias={categorias.filter((c) => c.ativa)} aguardandoDados={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin')} bloqueado={!periodoPronto || (!fechamentosProntos && eu.papel !== 'admin') || (Boolean(fechamentoDia) && eu.papel !== 'admin') || !podeLancarNaData(data, eu.papel)} fechado={Boolean(fechamentoDia)} futuro={dataFutura(data)} foraDaSemana={!podeLancarNaData(data, eu.papel)} avisar={avisar} recarregar={() => recarregarTudo(false)} /></>}
             {periodoPronto ? <PainelTotais totais={totais} atualizando={atualizando} /> : erro ? <p className="aviso alerta" role="status">Totais indisponíveis para este período. Tente atualizar.</p> : <div className="esqueleto-bloco esqueleto-lista" role="status" aria-label="Aguardando dados do período" />}
-            {resumoPronto && metasProntas && modo !== 'dia' && eu.papel === 'admin' && <CartaoMeta titulo={modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual?.valor} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
+            {resumoPronto && metasProntas && eu.papel === 'admin' && <CartaoMeta titulo={modo === 'dia' ? 'Meta do dia' : modo === 'mes' ? `Meta de ${nomeMes(mes)}` : `Meta de ${ano}`} entradasSite={totais.entradas} valoresAnteriores={valoresAnterioresAtual} meta={metaAtual} descricao={metaDescricaoAtual} admin={eu.papel === 'admin'} abrirConfig={() => trocarTela('configuracoes')} />}
 
             <section className="barra-acoes cartao">
               <div><strong>Resumo e backup</strong><span>Exporte para Excel/CSV e guarde no SharePoint.</span></div>
