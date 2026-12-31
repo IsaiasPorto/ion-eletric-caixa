@@ -222,7 +222,7 @@ export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, 
           <p className="sobretitulo">Gaveta da loja</p>
           <h1 id="caixa-fisico-titulo">Caixa <em>físico</em></h1>
           <p className="atualizado">
-            Tintim por tintim: cada nota e moeda que entrou, saiu de troco ou foi retirada.
+            A contagem das cédulas e moedas fica aqui: o lançamento em dinheiro não pede denominação.
           </p>
         </div>
       </div>
@@ -296,8 +296,9 @@ export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, 
       </div>
 
       <p className="nota gaveta-nota">
-        Entrada em dinheiro soma as notas recebidas e subtrai o troco devolvido; retirada subtrai
-        exatamente o que saiu. Editar ou excluir um lançamento em dinheiro corrige a gaveta junto.
+        Lançamento em dinheiro não mexe nesta contagem: quem manda é a contagem real da gaveta,
+        ajustada aqui pelo administrador. Compare o total contado com as entradas e saídas em
+        dinheiro dos relatórios para conferir se fechou.
         {admin ? ' Quem mexeu, como e quando fica em Configurações → Caixa físico.' : ''}
       </p>
     </section>

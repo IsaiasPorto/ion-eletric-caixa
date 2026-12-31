@@ -178,20 +178,14 @@ import { HORARIO_TURNO_TEXTO, proximaAberturaTurno, turnoFuncionarioAberto } fro
 import { rotuloBuildInfo } from './lib/buildInfo';
 import { primeiroErro, tentarCarregar } from './lib/carregamento';
 import { Configuracoes } from './HistoricoBuscaConfig';
-import { PainelCaixaFisico, SeletorDenominacoes } from './CaixaFisico';
+import { PainelCaixaFisico } from './CaixaFisico';
 import { AreaAdministrador } from './AreaAdministrador';
 import { contarBoletosAtrasados } from './lib/boletos';
 import { CartaoMeta, PainelTotais, SemanaAtual } from './Painel';
 export { PainelTotais } from './Painel';
 import {
   atualizarLancamentoRemovendoDinheiro,
-  carregarSaldoCaixaFisico,
-  contagemVazia,
   resumirContagem,
-  salvarLancamentoDinheiro,
-  totalCentavos,
-  type Contagem,
-  type SaldoCaixaFisico,
 } from './lib/caixaFisico';
 type Modo = 'dia' | 'mes' | 'ano';
 type Tela = 'caixa' | 'materiais' | 'relatorios' | 'financeiro' | 'configuracoes' | 'administrador';
@@ -1297,9 +1291,6 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
   const salvandoRef = useRef(false);
   const [arquivoComprovante, setArquivoComprovante] = useState<ArquivoComprovante | null>(null);
   const [pendenteEnvio, setPendenteEnvio] = useState<{ lancamentoId: string; arquivo: ArquivoComprovante; valor: number } | null>(null);
-  const [entrouDinheiro, setEntrouDinheiro] = useState<Contagem>(contagemVazia());
-  const [saiuDinheiro, setSaiuDinheiro] = useState<Contagem>(contagemVazia());
-  const [saldoGaveta, setSaldoGaveta] = useState<SaldoCaixaFisico | null>(null);
   const [reenviando, setReenviando] = useState(false);
   const valorRef = useRef<HTMLInputElement>(null);
   const clientIdRef = useRef(crypto.randomUUID());
@@ -1314,26 +1305,6 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
 
   useEffect(() => { if (window.matchMedia('(pointer: fine)').matches) valorRef.current?.focus(); }, [data]);
 
-  // Atualiza a contagem da gaveta quando outro aparelho movimenta dinheiro;
-  // a transação no banco continua sendo a autoridade final.
-  useEffect(() => {
-    if (forma !== 'dinheiro') { setSaldoGaveta(null); return; }
-    let ativo = true;
-    let seq = 0;
-    const atualizar = async () => {
-      const pedido = ++seq;
-      try {
-        const saldo = await carregarSaldoCaixaFisico();
-        if (ativo && pedido === seq) setSaldoGaveta(saldo);
-      } catch { if (ativo && pedido === seq) setSaldoGaveta(null); }
-    };
-    void atualizar();
-    const canal = supabase.channel(`gaveta-lancamento-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'caixa_fisico_movimentos' }, atualizar).subscribe();
-    const intervalo = window.setInterval(() => { if (document.visibilityState === 'visible') void atualizar(); }, 15000);
-    return () => { ativo = false; window.clearInterval(intervalo); void supabase.removeChannel(canal); };
-  }, [forma, data]);
-
   async function enviar(e: FormEvent) {
     e.preventDefault();
     if (salvandoRef.current || salvando || bloqueado) return;
@@ -1346,21 +1317,6 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
     const desconto = vendaCartao ? descontoManual(taxaManual, numero ?? 0) : null;
     if (desconto === 'invalido') return avisar('Taxa manual inválida: informe o valor descontado em reais, de R$ 0 até o valor da venda, ou deixe em branco para usar a taxa da bandeira.', true);
     if (!categoriaId || !categorias.some((c) => c.id === categoriaId)) return avisar('Escolha uma categoria ativa.', true);
-    if (forma === 'dinheiro') {
-      const valorCentavos = Math.round((numero ?? 0) * 100);
-      const entrouCentavos = totalCentavos(entrouDinheiro);
-      const saiuCentavos = totalCentavos(saiuDinheiro);
-      if (tipo === 'entrada') {
-        if (entrouCentavos < valorCentavos) {
-          return avisar(`Informe as notas/moedas recebidas: selecionado ${formatarBRL(entrouCentavos / 100)} para uma venda de ${formatarBRL(numero ?? 0)}.`, true);
-        }
-        if (entrouCentavos - saiuCentavos !== valorCentavos) {
-          return avisar(`O troco precisa fechar a conta: recebido ${formatarBRL(entrouCentavos / 100)} − troco ${formatarBRL(saiuCentavos / 100)} = ${formatarBRL((entrouCentavos - saiuCentavos) / 100)}, mas a venda é ${formatarBRL(numero ?? 0)}. Ajuste o troco para ${formatarBRL((entrouCentavos - valorCentavos) / 100)}.`, true);
-        }
-      } else if (saiuCentavos !== valorCentavos) {
-        return avisar(`Informe exatamente quais notas/moedas saíram: selecionado ${formatarBRL(saiuCentavos / 100)} para uma saída de ${formatarBRL(numero ?? 0)}.`, true);
-      }
-    }
     salvandoRef.current = true;
     setSalvando(true);
     // A gaveta é conferida pelo banco, na mesma transação. Não bloquear
@@ -1369,47 +1325,40 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
     let lancamentoId: string | null = null;
     let error: unknown = null;
     try {
-      if (forma === 'dinheiro') {
-        lancamentoId = await salvarLancamentoDinheiro({
-          clientId: clientIdRef.current,
-          data, tipo, valor: numero ?? 0,
-          descricao: descricao.trim(), categoriaId,
-          entrou: tipo === 'entrada' ? entrouDinheiro : {},
-          saiu: saiuDinheiro,
-        });
-      } else {
-        const campos = {
-          client_id: clientIdRef.current,
-          data, tipo, valor: numero, forma,
-          parcelas: forma === 'credito' ? qtdParcelas : null,
-          bandeira: vendaCartao ? bandeira : null,
-          taxa_manual: desconto !== null,
-          taxa_desconto_valor: desconto,
-          descricao: descricao.trim(), categoria_id: categoriaId, criado_por: euId,
-        };
-        const resultado = await supabase.from('lancamentos').insert(campos).select('id').single();
-        error = resultado.error;
-        lancamentoId = (resultado.data as { id?: string } | null)?.id ?? null;
-        if (error || !lancamentoId) {
-          // Se a escrita completou e a resposta se perdeu, consultar a
-          // chave idempotente confirma o original, sem inserir outra venda.
-          try {
-            const anterior = await supabase.from('lancamentos')
-              .select('id,data,tipo,valor,forma,parcelas,bandeira,taxa_manual,taxa_desconto_valor,descricao,categoria_id,criado_por')
-              .eq('client_id', campos.client_id).eq('criado_por', euId).maybeSingle();
-            if (!anterior.error && anterior.data) {
-              const l = anterior.data;
-              const iguais = l.data === campos.data && l.tipo === campos.tipo
-                && Number(l.valor) === campos.valor && l.forma === campos.forma
-                && (l.parcelas ?? null) === campos.parcelas && (l.bandeira ?? null) === campos.bandeira
-                && Boolean(l.taxa_manual) === campos.taxa_manual
-                && (l.taxa_desconto_valor == null ? null : Number(l.taxa_desconto_valor)) === campos.taxa_desconto_valor
-                && l.descricao === campos.descricao && l.categoria_id === campos.categoria_id;
-              if (iguais) { lancamentoId = String(l.id); error = null; }
-              else error = new Error('Este lançamento já foi registrado com dados diferentes. Confira o histórico antes de criar outro.');
-            }
-          } catch { /* mantém a falha original; não confirma uma venda incerta */ }
-        }
+      const campos = {
+        client_id: clientIdRef.current,
+        data, tipo, valor: numero, forma,
+        parcelas: forma === 'credito' ? qtdParcelas : null,
+        bandeira: vendaCartao ? bandeira : null,
+        taxa_manual: desconto !== null,
+        taxa_desconto_valor: desconto,
+        descricao: descricao.trim(), categoria_id: categoriaId, criado_por: euId,
+        // Dinheiro sem contagem de cédulas no lançamento: a conferência
+        // das cédulas fica só na contagem do Caixa físico.
+        dinheiro_sem_detalhamento: forma === 'dinheiro',
+      };
+      const resultado = await supabase.from('lancamentos').insert(campos).select('id').single();
+      error = resultado.error;
+      lancamentoId = (resultado.data as { id?: string } | null)?.id ?? null;
+      if (error || !lancamentoId) {
+        // Se a escrita completou e a resposta se perdeu, consultar a
+        // chave idempotente confirma o original, sem inserir outra venda.
+        try {
+          const anterior = await supabase.from('lancamentos')
+            .select('id,data,tipo,valor,forma,parcelas,bandeira,taxa_manual,taxa_desconto_valor,descricao,categoria_id,criado_por')
+            .eq('client_id', campos.client_id).eq('criado_por', euId).maybeSingle();
+          if (!anterior.error && anterior.data) {
+            const l = anterior.data;
+            const iguais = l.data === campos.data && l.tipo === campos.tipo
+              && Number(l.valor) === campos.valor && l.forma === campos.forma
+              && (l.parcelas ?? null) === campos.parcelas && (l.bandeira ?? null) === campos.bandeira
+              && Boolean(l.taxa_manual) === campos.taxa_manual
+              && (l.taxa_desconto_valor == null ? null : Number(l.taxa_desconto_valor)) === campos.taxa_desconto_valor
+              && l.descricao === campos.descricao && l.categoria_id === campos.categoria_id;
+            if (iguais) { lancamentoId = String(l.id); error = null; }
+            else error = new Error('Este lançamento já foi registrado com dados diferentes. Confira o histórico antes de criar outro.');
+          }
+        } catch { /* mantém a falha original; não confirma uma venda incerta */ }
       }
     } catch (e) { error = e; }
     if (error || !lancamentoId) {
@@ -1420,7 +1369,6 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
     clientIdRef.current = crypto.randomUUID();
     const arquivoParaEnviar = tipo === 'saida' ? arquivoComprovante : null;
     setValor(''); setDescricao(''); setParcelas('1'); setTaxaManual(''); setArquivoComprovante(null);
-    setEntrouDinheiro(contagemVazia()); setSaiuDinheiro(contagemVazia());
 
     if (arquivoParaEnviar) {
       try {
@@ -1434,9 +1382,6 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
       }
     } else {
       avisar(`${rotuloTipo(tipo)} de ${formatarBRL(numero ?? 0)} registrada.`);
-    }
-    if (forma === 'dinheiro') {
-      try { setSaldoGaveta(await carregarSaldoCaixaFisico()); } catch { setSaldoGaveta(null); }
     }
     salvandoRef.current = false;
     setSalvando(false);
@@ -1499,52 +1444,7 @@ function NovoLancamento({ euId, data, categorias, bloqueado, aguardandoDados, fe
         </div>
       )}
       {forma === 'dinheiro' && (
-        <div className="dinheiro-detalhe">
-          {tipo === 'entrada' ? (
-            <>
-              <SeletorDenominacoes
-                titulo="Notas e moedas recebidas do cliente"
-                descricao="Informe exatamente o que entrou na gaveta. Se recebeu a mais, detalhe o troco abaixo."
-                contagem={entrouDinheiro}
-                aoMudar={setEntrouDinheiro}
-                disabled={bloqueado || salvando}
-              />
-              <SeletorDenominacoes
-                titulo="Troco devolvido (se houver)"
-                descricao="O que saiu da gaveta de volta para o cliente. Recebido − troco precisa ser o valor da venda."
-                contagem={saiuDinheiro}
-                aoMudar={setSaiuDinheiro}
-                disabled={bloqueado || salvando}
-                disponivel={saldoGaveta ? Object.fromEntries(
-                  Object.keys({ ...saldoGaveta.contagem, ...entrouDinheiro }).map((k) => [
-                    k, (saldoGaveta.contagem[k] ?? 0) + (entrouDinheiro[k] ?? 0),
-                  ]),
-                ) : null}
-              />
-              <p className="dinheiro-resumo" role="status">
-                Recebido <strong>{formatarBRL(totalCentavos(entrouDinheiro) / 100)}</strong>
-                {' · '}Troco <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong>
-                {' · '}Fica na gaveta <strong>{formatarBRL((totalCentavos(entrouDinheiro) - totalCentavos(saiuDinheiro)) / 100)}</strong>
-                {parseValor(valor) !== null && <> · Venda <strong>{formatarBRL(parseValor(valor) ?? 0)}</strong></>}
-              </p>
-            </>
-          ) : (
-            <>
-              <SeletorDenominacoes
-                titulo="Notas e moedas que saíram da gaveta"
-                descricao="Informe exatamente o que foi retirado. Não dá para tirar denominação além do que há na gaveta."
-                contagem={saiuDinheiro}
-                aoMudar={setSaiuDinheiro}
-                disabled={bloqueado || salvando}
-                disponivel={saldoGaveta?.contagem ?? null}
-              />
-              <p className="dinheiro-resumo" role="status">
-                Retirando <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong>
-                {parseValor(valor) !== null && <> · Saída <strong>{formatarBRL(parseValor(valor) ?? 0)}</strong></>}
-              </p>
-            </>
-          )}
-        </div>
+        <p className="nota dinheiro-nota">Dinheiro sem contagem de cédulas aqui: a conferência das cédulas fica só na contagem do Caixa físico.</p>
       )}
       {bloqueado && <p className="nota">{aguardandoDados ? 'Aguarde a confirmação dos dados deste período para lançar.' : futuro ? 'Dia futuro: o lançamento libera quando o dia chegar.' : foraDaSemana ? 'Funcionário só pode lançar do sábado da semana atual até hoje.' : 'Este dia está fechado. Só o administrador pode lançar ou alterar.'}</p>}
     </section>
@@ -1614,11 +1514,11 @@ export function ListaLancamentos({ linhas, nomeCategoria, nomePessoa, eu, diasFe
             <td data-rotulo="Tipo"><span className={`etiqueta ${l.tipo}`}>{rotuloTipo(l.tipo)}</span></td>
             <td className={`numero valor ${l.tipo}`} data-rotulo="Valor">{l.tipo === 'saida' ? '− ' : '+ '}{formatarBRL(l.valor)}</td>
             <td data-rotulo="Forma">{rotuloForma(l.forma)}{l.bandeira ? <small>{rotuloBandeira(l.bandeira)}</small> : null}{l.parcelas && l.parcelas > 1 ? <small>{l.parcelas}x</small> : null}
-              {l.forma === 'dinheiro' && (l.dinheiro
-                ? <small className="detalhe-dinheiro">{l.tipo === 'entrada'
-                    ? <>recebido {resumirContagem(l.dinheiro.entrou) || '—'}{resumirContagem(l.dinheiro.saiu) ? <> · troco {resumirContagem(l.dinheiro.saiu)}</> : null}</>
-                    : <>saiu {resumirContagem(l.dinheiro.saiu) || '—'}</>}</small>
-                : <small className="detalhe-dinheiro sem">sem detalhamento</small>)}
+              {l.forma === 'dinheiro' && l.dinheiro && (
+                <small className="detalhe-dinheiro">{l.tipo === 'entrada'
+                  ? <>recebido {resumirContagem(l.dinheiro.entrou) || '—'}{resumirContagem(l.dinheiro.saiu) ? <> · troco {resumirContagem(l.dinheiro.saiu)}</> : null}</>
+                  : <>saiu {resumirContagem(l.dinheiro.saiu) || '—'}</>}</small>
+              )}
             </td>
             <td className="descricao" data-rotulo="Descrição">{l.descricao || '—'}</td>
             <td className="celula-comprovante" data-rotulo="Comprovante">
@@ -1676,11 +1576,6 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
   const [comprovanteJaRemovido, setComprovanteJaRemovido] = useState(false);
   const [visualizando, setVisualizando] = useState(false);
   const [erroParcial, setErroParcial] = useState<string | null>(null);
-  const [entrouDinheiro, setEntrouDinheiro] = useState<Contagem>(lancamento.dinheiro?.entrou ?? contagemVazia());
-  const [saiuDinheiro, setSaiuDinheiro] = useState<Contagem>(lancamento.dinheiro?.saiu ?? contagemVazia());
-  const [manterSemDetalhe, setManterSemDetalhe] = useState(
-    lancamento.forma === 'dinheiro' && !lancamento.dinheiro,
-  );
   const modalRef = useRef<HTMLElement>(null);
   const existente: Comprovante | null = comprovanteJaRemovido ? null : (lancamento.comprovante ?? null);
   const fecharSuave = useCallback(() => {
@@ -1725,18 +1620,10 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
       taxa_desconto_valor: desconto,
       taxa_percentual: null,
     };
-    if (forma === 'dinheiro' && !manterSemDetalhe) {
-      await salvarLancamentoDinheiro({
-        id: lancamento.id,
-        versaoEsperada: lancamento.versao ?? null,
-        data, tipo, valor: numero,
-        descricao: descricao.trim(), categoriaId,
-        entrou: tipo === 'entrada' ? entrouDinheiro : {},
-        saiu: saiuDinheiro,
-      });
-      return;
-    }
-    if (lancamento.forma === 'dinheiro' && lancamento.dinheiro && forma !== 'dinheiro') {
+    if (lancamento.dinheiro) {
+      // Lançamento antigo com detalhamento de cédulas: ao salvar, o
+      // detalhamento é estornado da gaveta (mesmo continuando em dinheiro)
+      // e a conferência passa a ser só pela contagem do Caixa físico.
       await atualizarLancamentoRemovendoDinheiro({
         id: lancamento.id,
         data, tipo, valor: numero, forma,
@@ -1758,6 +1645,7 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
       ...(aplicarTaxa ? camposTaxa : {}),
       descricao: descricao.trim(),
       categoria_id: categoriaId,
+      dinheiro_sem_detalhamento: forma === 'dinheiro',
     }).eq('id', lancamento.id);
     if (lancamento.versao != null) atualizacao = atualizacao.eq('versao', lancamento.versao);
     try {
@@ -1787,18 +1675,6 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
     const numero = parseValor(valor);
     const erro = validarLancamento({ tipo, forma, valor: numero, parcelas: forma === 'credito' ? Number(parcelas) : null, descricao });
     if (erro) return avisar(erro, true);
-    if (forma === 'dinheiro' && !manterSemDetalhe) {
-      const valorCentavos = Math.round((numero ?? 0) * 100);
-      const entrouCentavos = totalCentavos(entrouDinheiro);
-      const saiuCentavos = totalCentavos(saiuDinheiro);
-      if (tipo === 'entrada' && entrouCentavos - saiuCentavos !== valorCentavos) {
-        return avisar(`O detalhamento precisa fechar: recebido ${formatarBRL(entrouCentavos / 100)} − troco ${formatarBRL(saiuCentavos / 100)} = ${formatarBRL((entrouCentavos - saiuCentavos) / 100)}, mas o valor é ${formatarBRL(numero ?? 0)}.`, true);
-      }
-      if (tipo === 'saida' && saiuCentavos !== valorCentavos) {
-        return avisar(`Informe exatamente quais notas/moedas saíram: selecionado ${formatarBRL(saiuCentavos / 100)} para uma saída de ${formatarBRL(numero ?? 0)}.`, true);
-      }
-    }
-
     setSalvando(true);
     setErroParcial(null);
     try {
@@ -1878,56 +1754,11 @@ function EditarLancamento({ lancamento, eu, diasFechados, categorias, nomePessoa
     {tipo === 'entrada' && (forma === 'debito' || forma === 'credito') && <CampoTaxaManual valorVenda={parseValor(valor)} texto={taxaManual} aoMudar={setTaxaManual} />}
     <label>Categoria<select value={categoriaId} onChange={(e) => setCategoriaId(e.target.value)}>{categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></label>
     <label className="largo">Descrição<input maxLength={200} value={descricao} onChange={(e) => setDescricao(e.target.value)} /></label>
-    {forma === 'dinheiro' && lancamento.forma === 'dinheiro' && !lancamento.dinheiro && (
-      <div className="largo dinheiro-legado">
-        <p className="nota">
-          Lançamento antigo em dinheiro, <strong>sem detalhamento</strong> de denominações
-          (de antes do Caixa físico). Ele não mexe na gaveta.
-        </p>
-        <label className="alternancia">
-          <input type="checkbox" checked={manterSemDetalhe} onChange={(e) => setManterSemDetalhe(e.target.checked)} />
-          <span>Manter sem detalhamento (o administrador concilia pela contagem da gaveta)</span>
-        </label>
-        {!manterSemDetalhe && <p className="nota">Desmarcado: informe abaixo as denominações para este lançamento passar a movimentar a gaveta.</p>}
-      </div>
-    )}
-    {forma === 'dinheiro' && !manterSemDetalhe && (
-      <div className="largo dinheiro-detalhe">
-        {tipo === 'entrada' ? (
-          <>
-            <SeletorDenominacoes
-              titulo="Notas e moedas recebidas do cliente"
-              contagem={entrouDinheiro}
-              aoMudar={setEntrouDinheiro}
-              disabled={salvando}
-            />
-            <SeletorDenominacoes
-              titulo="Troco devolvido (se houver)"
-              descricao="Recebido − troco precisa ser o valor do lançamento. Ao salvar, a gaveta é corrigida pela diferença."
-              contagem={saiuDinheiro}
-              aoMudar={setSaiuDinheiro}
-              disabled={salvando}
-            />
-          </>
-        ) : (
-          <SeletorDenominacoes
-            titulo="Notas e moedas que saíram da gaveta"
-            descricao="Ao salvar, a gaveta é corrigida pela diferença para o detalhamento anterior."
-            contagem={saiuDinheiro}
-            aoMudar={setSaiuDinheiro}
-            disabled={salvando}
-          />
-        )}
-        <p className="dinheiro-resumo" role="status">
-          {tipo === 'entrada'
-            ? <>Recebido <strong>{formatarBRL(totalCentavos(entrouDinheiro) / 100)}</strong> · Troco <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong> · Fica <strong>{formatarBRL((totalCentavos(entrouDinheiro) - totalCentavos(saiuDinheiro)) / 100)}</strong></>
-            : <>Retirado <strong>{formatarBRL(totalCentavos(saiuDinheiro) / 100)}</strong></>}
-          {parseValor(valor) !== null && <> · Valor <strong>{formatarBRL(parseValor(valor) ?? 0)}</strong></>}
-        </p>
-      </div>
-    )}
-    {lancamento.forma === 'dinheiro' && lancamento.dinheiro && forma !== 'dinheiro' && (
-      <p className="nota largo">Ao salvar, o detalhamento em dinheiro será estornado da gaveta.</p>
+    {forma === 'dinheiro' && (
+      <p className="nota largo">
+        Dinheiro sem contagem de cédulas no lançamento: a conferência das cédulas fica só na contagem do Caixa físico.
+        {lancamento.dinheiro && ' Este lançamento antigo tem detalhamento de cédulas; ao salvar, ele é estornado da gaveta.'}
+      </p>
     )}
     {(tipo === 'saida' || existente) && (
       <div className="largo comprovante-edicao">
