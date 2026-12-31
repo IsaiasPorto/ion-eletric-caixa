@@ -1,3 +1,20 @@
+# Uptime gratuito sem conta externa: o próprio GitHub Actions visita a
+# página pública da loja e faz uma consulta leve ao banco a cada 30 minutos.
+#
+# A consulta ao banco usa a RPC pública agora_servidor(), que devolve só a
+# hora do servidor (select now()). Ela não faz login, não lê lançamentos e
+# não altera dados. Além de provar que o Supabase está de pé, essa atividade
+# regular evita a pausa por baixa atividade do plano gratuito.
+#
+# A chave publishable é pública por desenho do Supabase e já vai no navegador
+# de quem abre o site; quem protege os dados financeiros são as policies RLS.
+# Nenhum segredo, senha ou chave privilegiada é usado aqui.
+#
+# Limites honestos:
+# - O GitHub pode atrasar execuções agendadas e desativa agendamentos
+#   após ~60 dias sem atividade no repositório (o lote semanal evita).
+# - Alerta = e-mail do GitHub para quem acompanha o repositório com
+#   notificações de falha ligadas. Não há SMS/WhatsApp neste desenho.
 name: Uptime
 
 on:
@@ -14,11 +31,11 @@ concurrency:
 
 jobs:
   conferir:
-    name: Site público respondendo
+    name: Site e banco respondendo
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Conferir HTTP 200 e título (3 tentativas)
+      - name: Conferir site HTTP 200 e título (3 tentativas)
         env:
           URL_LOJA: https://project-m-caixa.vercel.app/
         run: |
@@ -35,4 +52,28 @@ jobs:
             sleep 20
           done
           echo '::error::Site da loja não respondeu HTTP 200 com o título esperado em 3 tentativas.'
+          exit 1
+
+      - name: Conferir banco Supabase respondendo (3 tentativas)
+        env:
+          SUPABASE_URL: https://ikjredwkbacwdpryytct.supabase.co
+          SUPABASE_PUBLISHABLE_KEY: sb_publishable_2nnHcHP_7Ks2_nJxJCfZCw_7I-Arph3
+        run: |
+          set -u
+          for tentativa in 1 2 3; do
+            corpo="$(mktemp)"
+            codigo="$(curl -sS --max-time 20 -o "$corpo" -w '%{http_code}' \
+              -X POST "$SUPABASE_URL/rest/v1/rpc/agora_servidor" \
+              -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_PUBLISHABLE_KEY" \
+              -H 'Content-Type: application/json' \
+              --data '{}' || echo '000')"
+            echo "tentativa $tentativa: HTTP $codigo"
+            if [ "$codigo" = "200" ] && grep -Eq '^"[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$corpo"; then
+              echo 'Banco Supabase respondendo.'
+              exit 0
+            fi
+            sleep 20
+          done
+          echo '::error::Banco Supabase não respondeu à consulta leve agora_servidor em 3 tentativas. Verificar se o projeto foi pausado.'
           exit 1
