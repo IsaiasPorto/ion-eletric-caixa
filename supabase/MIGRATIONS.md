@@ -39,6 +39,7 @@ então o conteúdo do repo não é byte a byte o que rodou em produção.
 
 | 202612311100_dinheiro_sem_cedulas_no_lancamento.sql | aplicada em 2026-12-31 | Lançamento em dinheiro sem contagem de cédulas (só no Caixa físico); editar lançamento antigo detalhado mantendo dinheiro estorna o detalhamento. SQL Editor: "Success. No rows returned". Frontend publicado em seguida. |
 | 202612311130_funcionarios_loja.sql | aplicada em 2026-12-31 | Funcionários da loja (seletor Quem está vendendo no PC loja, seed Isaias/Ionilson), lancamentos.autor_nome, saldo do Caixa físico para usuário aprovado, dados de materiais_loja apagados de vez (fica só Lista de faltas). SQL Editor: "Success. No rows returned". Frontend publicado em seguida. |
+| 202612311140_pc_loja_ajusta_caixa_fisico.sql | aplicada em 2026-12-31 | PC loja (funcionário aprovado) ajusta a contagem do Caixa físico em tempo real; ajuste registrado no histórico das Configurações. Frontend publicado em seguida. |
 
 ## Regras
 

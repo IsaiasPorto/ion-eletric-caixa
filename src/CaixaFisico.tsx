@@ -161,7 +161,7 @@ export function SeletorDenominacoes({
   );
 }
 
-/** Sub-aba Caixa físico: saldo da gaveta por denominação + ajuste do admin. */
+/** Sub-aba Caixa físico: saldo da gaveta por denominação + ajuste de quem está no PC da loja. */
 export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, erro?: boolean) => void }) {
   const [saldo, setSaldo] = useState<SaldoCaixaFisico | null>(null);
   const [carregando, setCarregando] = useState(true);
@@ -171,6 +171,7 @@ export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, 
   const [motivo, setMotivo] = useState('');
   const [salvando, setSalvando] = useState(false);
   const admin = eu.papel === 'admin';
+  const podeAjustar = admin || eu.papel === 'funcionario';
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -235,13 +236,13 @@ export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, 
         <small>
           {saldo?.ultimoAjusteEm
             ? `Última contagem ajustada por ${saldo.ultimoAjustePor ?? 'administrador'} em ${formatarDataHora(saldo.ultimoAjusteEm)} · horário da Bahia`
-            : 'Nenhuma contagem de abertura ainda: o administrador conta a gaveta e ajusta aqui para começar certo.'}
+            : 'Nenhuma contagem de abertura ainda: conte a gaveta e ajuste aqui para começar certo.'}
         </small>
         <div className="acoes">
           <button type="button" className="botao secundario pequeno" disabled={carregando} onClick={() => void carregar()}>
             {carregando ? 'Atualizando…' : 'Atualizar'}
           </button>
-          {admin && !ajustando && (
+          {podeAjustar && !ajustando && (
             <button type="button" className="botao primario pequeno"
               onClick={() => { setContagemAjuste(saldo ? { ...saldo.contagem } : contagemVazia()); setAjustando(true); }}>
               Ajustar contagem da gaveta
@@ -250,7 +251,7 @@ export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, 
         </div>
       </div>
 
-      {ajustando && admin && (
+      {ajustando && podeAjustar && (
         <div className="cartao gaveta-ajuste">
           <h2>Contar a gaveta agora</h2>
           <p className="subtitulo">
@@ -297,7 +298,7 @@ export function PainelCaixaFisico({ eu, avisar }: { eu: Eu; avisar: (t: string, 
 
       <p className="nota gaveta-nota">
         Lançamento em dinheiro não mexe nesta contagem: quem manda é a contagem real da gaveta,
-        ajustada aqui pelo administrador. Compare o total contado com as entradas e saídas em
+        ajustada aqui no PC da loja. Compare o total contado com as entradas e saídas em
         dinheiro dos relatórios para conferir se fechou.
         {admin ? ' Quem mexeu, como e quando fica em Configurações → Caixa físico.' : ''}
       </p>
